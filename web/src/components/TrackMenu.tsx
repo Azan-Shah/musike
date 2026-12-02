@@ -1,9 +1,10 @@
 import type { Track } from "../lib/types";
 import { Modal } from "./Modal";
-import { deleteLocalAudio } from "../lib/offlineDownloads";
+import { deleteLocalAudio, downloadOfflineTrack } from "../lib/offlineDownloads";
 import { toast } from "../stores/ui";
 import {
   ArrowSquareOutIcon,
+  DownloadSimpleIcon,
   HeartIcon,
   ListPlusIcon,
   PlayIcon,
@@ -20,18 +21,21 @@ import { useT } from "../i18n";
 import { cn } from "../lib/format";
 import { usePlayer } from "../player/player";
 import { useLibrary } from "../stores/library";
+import { useSession } from "../stores/session";
+import { useOffline } from "../stores/offline";
 import { useUi } from "../stores/ui";
 import { Artwork } from "./Artwork";
 
-function Item({ icon, children, onClick, danger }: { icon: ReactNode; children: ReactNode; onClick: () => void; danger?: boolean }) {
+function Item({ icon, children, onClick, danger, disabled }: { icon: ReactNode; children: ReactNode; onClick: () => void; danger?: boolean; disabled?: boolean }) {
   return (
     <button
       type="button"
       role="menuitem"
+      disabled={disabled}
       onClick={onClick}
       className={cn(
         "flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-[15px] transition-colors md:py-2 md:text-sm",
-        "hover:bg-surface-3 focus-visible:bg-surface-3",
+        "hover:bg-surface-3 focus-visible:bg-surface-3 disabled:opacity-60",
         danger ? "text-danger" : "text-fg",
       )}
     >
@@ -46,6 +50,9 @@ export function TrackMenu() {
   const close = useUi((s) => s.closeMenu);
   const openAddToPlaylist = useUi((s) => s.openAddToPlaylist);
   const isFavorite = useLibrary((s) => (menu ? s.favoriteIds.has(menu.track.id) : false));
+  const canDownload = useSession(s => !!s.user && !s.offline);
+  const songStatus = useOffline(s => menu ? s.songs.find(item => item.id === menu.track.id)?.status : undefined);
+  const downloadPending = songStatus === "queued" || songStatus === "downloading";
   const isMd = useMediaQuery(MD);
   const box = useRef<HTMLDivElement>(null);
   const t = useT();
@@ -103,6 +110,14 @@ export function TrackMenu() {
       <Item icon={<PlaylistIcon size={18} />} onClick={() => openAddToPlaylist([menu.track])}>
         {t.trackMenu.addToPlaylist}
       </Item>
+      {canDownload && (
+        <Item icon={<DownloadSimpleIcon size={18} />} disabled={downloadPending} onClick={run(() => {
+          void downloadOfflineTrack(menu.track).then(() => toast(t.offline.downloadQueued)).catch(error => toast(error.message, "error"));
+        })}>
+          {songStatus === "queued" || songStatus === "downloading" ? t.offline[songStatus]
+            : songStatus === "failed" ? t.offline.retrySong : t.offline.downloadSong}
+        </Item>
+      )}
       {menu.playlistId && (
         <Item
           danger

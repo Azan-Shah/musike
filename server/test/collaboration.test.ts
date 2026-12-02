@@ -195,3 +195,76 @@ test("social migration is backed up for existing data and idempotent on reopen",
     assert.deepEqual((await readdir(f.dir)).filter(name => name.includes("before-social-import")), backups);
   } finally { await f.cleanup(); }
 });
+
+test("playlist import resumes after destination creation and an item write without duplicates or lost counts", async () => {
+  const f = await fixture();
+  try {
+    let extracts = 0;
+    let resolves = 0;
+    const service = f.service({ limit: 2, extract: async () => {
+      extracts++;
+      return { title: "Original title", entries: [track(1), track(2), track(3)] };
+    }, resolve: async t => { resolves++; return t; } });
+    const runSql = f.a.db.run.bind(f.a.db);
+    const runBatch = f.a.db.batch.bind(f.a.db);
+    let failDestination = true;
+    let failItem = true;
+    f.a.db.run = (sql, params) => {
+      if (failDestination && sql.startsWith("UPDATE playlist_imports SET destination_id=")) {
+        failDestination = false;
+        return Promise.reject(new Error("Interrupted after destination creation"));
+      }
+      return runSql(sql, params);
+    };
+    f.a.db.batch = statements => {
+      if (failItem && statements[0]?.sql.startsWith("UPDATE playlist_import_entries SET status=?,json=?")) {
+        failItem = false;
+        return Promise.reject(new Error("Interrupted after durable song append"));
+      }
+      return runBatch(statements);
+    };
+    const run = await service.start("alice", { url: "https://www.youtube.com/playlist?list=PLcheckpoint" });
+    const first = await terminal(service, "alice", run.id);
+    assert.equal(first.status, "interrupted"); assert.equal(first.summary.total, 2); assert.ok(first.summary.capped);
+    assert.equal(first.summary.title, "Original title");
+    await service.resume("alice", run.id);
+    const second = await terminal(service, "alice", run.id);
+    assert.equal(second.status, "interrupted"); assert.equal(second.entries[0]?.status, "resolving");
+    await service.resume("alice", run.id);
+    const final = await terminal(service, "alice", run.id);
+    assert.equal(final.status, "partial"); assert.equal(final.summary.added, 2); assert.equal(final.summary.already, 0);
+    assert.equal(final.summary.processed, 2); assert.equal(final.summary.total, 2); assert.ok(final.summary.capped);
+    const { playlists } = await f.a.library("alice").getLibrary();
+    assert.equal(playlists.length, 1); assert.equal(playlists[0]?.id, first.destination);
+    assert.deepEqual(playlists[0]?.tracks.map(t => t.id), [track(1).id, track(2).id]);
+    assert.equal(extracts, 1); assert.equal(resolves, 2);
+  } finally { await f.cleanup(); }
+});
+
+test("empty imports and previously interrupted jobs keep their original extraction checkpoint", async () => {
+  const f = await fixture();
+  try {
+    let extracts = 0;
+    const sourceId = "PLlegacy000";
+    const service = f.service({ extract: async id => {
+      extracts++;
+      return id === sourceId ? { title: "Legacy import", entries: [track(1), track(2)] } : { title: "Empty import", entries: [] };
+    }, resolve: async t => t });
+    const empty = await service.start("alice", { url: "https://www.youtube.com/playlist?list=PLempty0000" });
+    await terminal(service, "alice", empty.id);
+    await service.resume("alice", empty.id);
+    assert.equal((await terminal(service, "alice", empty.id)).summary.total, 0); assert.equal(extracts, 1);
+
+    const existing = await f.a.library("alice").createPlaylist("Legacy import", [], { provider: "youtube", sourceId, kind: "playlist" });
+    const summary = { title: "YouTube playlist", total: 0, processed: 0, added: 0, already: 0, skipped: 0, failed: 0, capped: false };
+    await f.a.db.batch([
+      { sql: "INSERT INTO playlist_imports VALUES(?,?,?,?,'interrupted',?,?,?)", params: ["legacy", "alice", sourceId, null, 1, 1, JSON.stringify(summary)] },
+      { sql: "INSERT INTO playlist_import_entries VALUES(?,?,?,'pending')", params: ["legacy", 0, JSON.stringify(track(1))] },
+    ]);
+    await service.resume("alice", "legacy");
+    const repaired = await terminal(service, "alice", "legacy");
+    assert.equal(repaired.destination, existing.id); assert.equal(repaired.summary.title, "Legacy import");
+    assert.equal(repaired.summary.total, 1); assert.equal(repaired.summary.processed, 1); assert.ok(repaired.summary.capped);
+    assert.equal((await f.a.library("alice").getLibrary()).playlists.length, 2);
+  } finally { await f.cleanup(); }
+});

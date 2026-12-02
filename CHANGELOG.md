@@ -1,3 +1,13 @@
+# 2 December 2026 — locked playback, song downloads and restore recovery
+
+- Keep a complete collection started on the active device, including playback that first claims free output. Sync and same-installation mirrors carry bounded, revisioned windows so position commands target the correct occurrence.
+- Preserve play intent for same-installation refresh and foreground recovery after a denied automatic hidden handoff. Retry the existing media source on unlock once and respect a subsequent Pause. Reattach the coordinator after a back/forward-cache return.
+- Add direct song download and retry, deduplicated local progress, and reconnect handling for queued songs. Reuse prepared complete audio when already being saved and keep storage admission transactional.
+- Preview invalid, duplicate and excess backup rows before confirmed Replace. Recover playlist-link imports with an atomic extraction checkpoint and durable per-track records. Retain the existing SQLite and IndexedDB schemas.
+- Physical Samsung playback and live provider acceptance remain open. See the current acceptance checklist.
+
+---
+
 # 25 November 2026 — fixed track volume and release reliability
 
 - Replace streaming RMS gain changes with fixed per-rendition loudness gain, peak-limited boost and source-bound start fades. Add the account-synced Off setting, with an additive backed-up migration.

@@ -11,7 +11,7 @@ import { Toasts } from "../components/Toasts";
 import { MD, useMediaQuery } from "../hooks/useMediaQuery";
 import { useRouteScroll } from "../hooks/useRouteScroll";
 import { useT } from "../i18n";
-import { cancelOfflineDownloads, logoutOfflineData, offlineOwner, refreshOffline, offlineLibrarySnapshot } from "../lib/offlineDownloads";
+import { pauseOfflineNetwork, logoutOfflineData, offlineOwner, refreshOffline, offlineLibrarySnapshot } from "../lib/offlineDownloads";
 import { offlineSummary } from "../lib/offlineStore";
 import { setOfflineOutput } from "../lib/playbackSync";
 import { NOW_PLAYING_HASH, paths } from "../lib/routes";
@@ -45,7 +45,7 @@ export function OfflineExperience() {
   }, []);
   useEffect(() => {
     let stopped = false; let unlock: (() => void) | undefined;
-    cancelOfflineDownloads(); setOfflineOutput(false); usePlayer.getState().suspendOutput();
+    pauseOfflineNetwork(); setOfflineOutput(false); usePlayer.getState().suspendOutput();
     const owner = offlineOwner();
     if (owner) void offlineSummary(owner).then(async data => {
       if (stopped) return;

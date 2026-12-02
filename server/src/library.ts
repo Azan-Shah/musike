@@ -6,6 +6,14 @@ import { cleanArtist } from "./artistName.js";
 // Storage-independent library operations; persistence is supplied by the server.
 
 const HISTORY_LIMIT = 60;
+export const backupBodyLimit = 25 * 1024 * 1024;
+
+export type BackupSkippedRow = {
+  collection: "favorites" | "history" | "playlists";
+  row: number;
+  playlist?: { row: number; name: string };
+  reason: "invalid" | "duplicate" | "historyLimit";
+};
 
 /** Where the library is kept: a server file or an authenticated owner-scoped database row. */
 export interface LibraryStorage {
@@ -49,6 +57,64 @@ export interface ImportResult {
   skipped?: number;
 }
 
+const randomUUID = () => globalThis.crypto.randomUUID();
+
+function cleanLibrary(input: unknown, replace: boolean, onSkip?: (row: BackupSkippedRow) => void) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpError(400, msg("notBackup"));
+  const lib = input as Record<string, unknown>;
+  for (const key of ["favorites", "playlists", "history"]) {
+    if ((replace || lib[key] !== undefined) && !Array.isArray(lib[key])) throw new HttpError(400, msg("notBackup"));
+  }
+
+  let skipped = 0;
+  let usablePlaylist = false;
+  function skip(row: BackupSkippedRow) {
+    skipped++;
+    onSkip?.(row);
+  }
+  function cleanTracks(input: unknown, collection: BackupSkippedRow["collection"], playlist?: BackupSkippedRow["playlist"]): Track[] {
+    const seen = new Set<string>();
+    const tracks: Track[] = [];
+    if (!Array.isArray(input)) return tracks;
+    for (const [index, raw] of input.entries()) {
+      const row = { collection, playlist, row: index + 1 };
+      if (typeof raw?.id !== "string" || !VIDEO_ID.test(raw.id)) { skip({ ...row, reason: "invalid" }); continue; }
+      if (seen.has(raw.id)) { skip({ ...row, reason: "duplicate" }); continue; }
+      seen.add(raw.id);
+      if (collection === "history" && tracks.length >= HISTORY_LIMIT) { skip({ ...row, reason: "historyLimit" }); continue; }
+      tracks.push(sanitizeTrack(raw));
+    }
+    return tracks;
+  }
+
+  const usedIds = new Set<string>();
+  const playlists = (Array.isArray(lib.playlists) ? lib.playlists : []).flatMap((raw, index): Playlist[] => {
+    const p = (raw ?? {}) as Record<string, unknown>;
+    const name = str(p.name, 80).trim();
+    if (!name || !Array.isArray(p.tracks)) { skip({ collection: "playlists", row: index + 1, reason: "invalid" }); return []; }
+    const now = Date.now();
+    const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : now;
+    let id = str(p.id, 64);
+    if (!/^[\w-]{8,64}$/.test(id) || (replace && usedIds.has(id))) id = randomUUID();
+    usedIds.add(id);
+    const tracks = cleanTracks(p.tracks, "playlists", { row: index + 1, name });
+    if (tracks.length || !p.tracks.length) usablePlaylist = true;
+    return [{ id, name, origin: sanitizeOrigin(p.origin), createdAt: num(p.createdAt), updatedAt: num(p.updatedAt), tracks }];
+  });
+  const library = { favorites: cleanTracks(lib.favorites, "favorites"), playlists, history: cleanTracks(lib.history, "history") };
+  const usable = !skipped || usablePlaylist || !!library.favorites.length || !!library.history.length;
+  return { library, skipped, usable };
+}
+
+export function previewLibraryBackup(input: unknown) {
+  const issues: BackupSkippedRow[] = [];
+  const { library, usable } = cleanLibrary(input, true, issue => issues.push(issue));
+  return {
+    issues, usable, playlists: library.playlists.length, favorites: library.favorites.length,
+    history: library.history.length, playlistTracks: library.playlists.reduce((total, playlist) => total + playlist.tracks.length, 0),
+  };
+}
+
 export function createLibrary(initialStorage?: LibraryStorage) {
 let storage: LibraryStorage | null = initialStorage ?? null;
 let state: Library | null = null;
@@ -71,7 +137,6 @@ function useLibraryStorage(s: LibraryStorage) {
   readySummary = undefined;
 }
 
-const randomUUID = () => globalThis.crypto.randomUUID();
 
 async function load(): Promise<Library> {
   touched = Date.now();
@@ -227,10 +292,14 @@ function playlistName(name: string) {
   return clean;
 }
 
-function createPlaylist(name: string, tracks: Track[] = [], origin?: Origin): Promise<Playlist> {
+function createPlaylist(name: string, tracks: Track[] = [], origin?: Origin, destinationId?: string): Promise<Playlist> {
   return edit(lib => {
+    if (destinationId) {
+      const existing = lib.playlists.find(playlist => playlist.id === destinationId);
+      if (existing) return [lib, existing];
+    }
     const now = Date.now();
-    const playlist: Playlist = { id: randomUUID(), name: playlistName(name), createdAt: now, updatedAt: now,
+    const playlist: Playlist = { id: destinationId ?? randomUUID(), name: playlistName(name), createdAt: now, updatedAt: now,
       tracks: appendTracks([], tracks), ...(origin ? { origin } : {}) };
     return [{ ...lib, playlists: [playlist, ...lib.playlists] }, playlist];
   });
@@ -293,48 +362,12 @@ function editPlaylist(pid: string, revision: number, name: string, tracks: Track
   });
 }
 
-/** Version 1 exports round-trip within the HTTP backup body limit. */
-function cleanLibrary(input: unknown, replace: boolean) {
-  if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpError(400, msg("notBackup"));
-  const lib = input as Record<string, unknown>;
-  for (const key of ["favorites", "playlists", "history"]) {
-    if ((replace || lib[key] !== undefined) && !Array.isArray(lib[key])) throw new HttpError(400, msg("notBackup"));
+async function importLibrary(input: unknown, mode: "merge" | "replace", confirmSkipped = false): Promise<ImportResult> {
+  const { library: incoming, skipped, usable } = cleanLibrary(input, mode === "replace");
+  if (mode === "replace") {
+    if (!usable) throw new HttpError(400, msg("notBackup"));
+    if (skipped && !confirmSkipped) throw new HttpError(409, msg("confirmSkippedBackup"));
   }
-  let skipped = 0;
-  function cleanTracks(input: unknown, limit = Infinity): Track[] {
-    const seen = new Set<string>();
-    const tracks: Track[] = [];
-    if (!Array.isArray(input)) return tracks;
-    for (const raw of input) {
-      try {
-        if (typeof raw?.id !== "string" || !VIDEO_ID.test(raw.id)) throw new Error("Invalid track ID");
-        const t = sanitizeTrack(raw);
-        if (!seen.has(t.id) && tracks.length < limit) { seen.add(t.id); tracks.push(t); }
-        else skipped++;
-      } catch { skipped++; }
-    }
-    return tracks;
-  }
-
-  const usedIds = new Set<string>();
-  const playlists = (Array.isArray(lib.playlists) ? lib.playlists : []).flatMap((raw): Playlist[] => {
-    const p = (raw ?? {}) as Record<string, unknown>;
-    const name = str(p.name, 80).trim();
-    if (!name || !Array.isArray(p.tracks)) { skipped++; return []; }
-    const now = Date.now();
-    const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : now;
-    let id = str(p.id, 64);
-    if (!/^[\w-]{8,64}$/.test(id) || (replace && usedIds.has(id))) id = randomUUID();
-    usedIds.add(id);
-    return [{ id, name, origin: sanitizeOrigin(p.origin), createdAt: num(p.createdAt), updatedAt: num(p.updatedAt), tracks: cleanTracks(p.tracks) }];
-  });
-  const library = { favorites: cleanTracks(lib.favorites), playlists, history: cleanTracks(lib.history, HISTORY_LIMIT) };
-  if (replace && skipped && !library.favorites.length && !library.playlists.length && !library.history.length) throw new HttpError(400, msg("notBackup"));
-  return { library, skipped };
-}
-
-async function importLibrary(input: unknown, mode: "merge" | "replace"): Promise<ImportResult> {
-  const { library: incoming, skipped } = cleanLibrary(input, mode === "replace");
   return edit(lib => {
     const result: ImportResult = { playlistsAdded: 0, playlistsMerged: 0, tracksAdded: 0, favoritesAdded: 0 };
     if (skipped) result.skipped = skipped;

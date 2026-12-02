@@ -1,5 +1,15 @@
 # Musike Architecture
 
+## 2 December 2026 release
+
+Baseline is upload `musike-main (12).zip`. The supported platform and process model remain the Fastify/React web/PWA fork with one owner process, SQLite worker-backed private libraries and auth-off shared JSON. The sections below retain release history. The current package includes both the complete source and its paired PWA/server bundles.
+
+- The active player keeps the full locally started queue, even when the action must first claim an unowned output. `web/src/lib/playbackSync.ts` projects at most 500 tracks to the server and same-installation mirrors. A queue window carries an offset and revision, and positional commands are fenced across window changes. Stored playback and cross-device transfer remain bounded. The existing account, session, epoch and pause-acknowledgement checks still authorize output.
+- Same-installation refresh saves a small resume intent before suspension. The server uses it for the same epoch, and a just-released grant can be reclaimed while no output is active. The client preserves the paused state when the resume command carries paused intent. The back/forward-cache lifecycle reattaches the coordinator. A denied automatic hidden handoff retains media intent for one foreground retry on the current source. Physical browser and OS behavior is verified separately.
+- Single-song download is available from the track menu and Downloads. It uses the existing audio-only transport and IndexedDB v2 stores. It keeps bounded per-song state and rechecks current ownership and connectivity. A stored complete body can satisfy the request without a second fetch. Pin membership, audio byte budgets and per-installation scope remain enforced by the transaction.
+- Backup Replace previews skipped rows with the browser-safe server library validator. The same validator runs during persistence, the existing 25 MiB and version 1 envelope remains, and mixed-invalid Replace requires `confirmSkipped: true`. An unusable replacement is rejected. Existing valid backups and Merge keep their existing entry point.
+- Playlist-link import stages title, cap, stable destination and extracted rows together inside the SQLite worker. A durable per-item intent allows an already-persisted append to be resumed idempotently. Item completion and summary commit together, with no new table or schema migration.
+
 ## 25 November 2026 release
 
 Baseline is the fork's commit `61b090a` from `musike-main (11).zip`. This section updates older descriptions of realtime RMS, backup limits, Social polling and cached Library state below.

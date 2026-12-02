@@ -92,3 +92,25 @@ test("playback SSE admission returns an HTTP error before sending stream headers
     await f.cleanup();
   }
 });
+
+test("refresh restores paused intent with the same grant and after a release", async () => {
+  const f = await fixture();
+  try {
+    const device = await f.sync.register(f.user, "a", "installation-a", "Phone", "document-old");
+    const grant = await f.sync.act(f.user, "a", device.deviceId, { type: "claim" });
+    await f.sync.act(f.user, "a", device.deviceId, { type: "snapshot", epoch: grant.epoch, seq: 1,
+      snapshot: { ...snapshot(14), status: "paused" } });
+    const refreshed = await f.sync.register(f.user, "a", "installation-a", "Phone", "document-new",
+      { epoch: grant.epoch, position: 18, play: false });
+    assert.deepEqual(refreshed.command?.args, [false]);
+    assert.equal(refreshed.snapshot.position, 18);
+
+    const released = await f.sync.act(f.user, "a", device.deviceId, { type: "snapshot", epoch: refreshed.epoch, seq: 1,
+      release: true, snapshot: { position: 20 } });
+    assert.equal(released.active, null);
+    await assert.rejects(f.sync.act(f.user, "a", device.deviceId, { type: "claim", restorePlay: false, restoreEpoch: grant.epoch }), /output changed/);
+    const reclaimed = await f.sync.act(f.user, "a", device.deviceId, { type: "claim", restorePlay: false, restoreEpoch: refreshed.epoch });
+    assert.deepEqual(reclaimed.command?.args, [false]);
+    assert.equal(reclaimed.snapshot.position, 20);
+  } finally { await f.cleanup(); }
+});

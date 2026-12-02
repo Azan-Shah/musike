@@ -47,12 +47,22 @@ export async function offlineSummary(owner: string): Promise<OfflineSummary> {
     return { settings: settings ?? defaults(owner), entries: entries.sort((a, b) => b.played - a.played), pins, bytes: entries.reduce((n, e) => n + e.bytes, 0) };
   });
 }
-export async function offlineSettings(owner: string, patch: Partial<Omit<OfflineSettings, "owner">> = {}) {
-  return transaction(["settings"], "readwrite", async tx => {
+export async function offlineSettings(owner: string, patch?: Partial<Omit<OfflineSettings, "owner">>) {
+  return transaction(["settings"], patch ? "readwrite" : "readonly", async tx => {
     const store = tx.objectStore("settings"); const previous: OfflineSettings = await request(store.get(owner)) ?? defaults(owner);
+    if (!patch) return previous;
     const next = { ...previous, ...patch, owner };
     if (!BUDGETS.some(n => n * MIB === next.budget)) throw new Error("Invalid storage budget");
     store.put(next); return next;
+  });
+}
+export async function allowOfflineTrack(owner: string, id: string) {
+  return transaction(["settings"], "readwrite", async tx => {
+    const store = tx.objectStore("settings");
+    const settings = await request<OfflineSettings | undefined>(store.get(owner));
+    if (!settings?.enabled) return false;
+    if (settings.deleted?.includes(id)) store.put({ ...settings, deleted: settings.deleted.filter(key => key !== id) });
+    return true;
   });
 }
 export async function readOfflineAudio(owner: string, id: string): Promise<Blob | null> {

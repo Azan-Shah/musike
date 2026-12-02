@@ -120,8 +120,8 @@ export const api: MusikeApi = {
     request<Playlist>(`/api/playlists/${encodeURIComponent(id)}/tracks`, { method: "POST", json: Array.isArray(t) ? { tracks: t } : t, signal }),
   removeFromPlaylist: (id, trackId, signal) =>
     request<Playlist>(`/api/playlists/${encodeURIComponent(id)}/tracks/${trackId}`, { method: "DELETE", signal }),
-  importLibrary: (backup, mode, signal) =>
-    request<ImportResult>("/api/library/import", { method: "POST", json: { backup, mode }, signal }),
+  importLibrary: (backup, mode, signal, confirmSkipped) =>
+    request<ImportResult>("/api/library/import", { method: "POST", json: { backup, mode, ...(confirmSkipped && { confirmSkipped }) }, signal }),
 
   system: () => request<SystemInfo>("/api/system"),
   updateYtdlp: (channel: Channel) => request<SystemJob>("/api/system/ytdlp", { method: "POST", json: { channel } }),

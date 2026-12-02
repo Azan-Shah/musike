@@ -1,3 +1,17 @@
+# Current release acceptance — 2 December 2026
+
+- [x] Pinned Node 22.23.5 and pnpm 10.14.0. Full suite **201 passed**, both type checks passed, matched Vite/Workbox PWA and standalone server bundles built.
+- [x] Bundled local HTTP startup in auth-off and auth-on modes. Verified SPA, manifest, service worker and referenced JS/worklet assets. Auth-off mixed-valid Backup Replace returned 409 until confirmed, then committed the valid subset. Auth-on private Library retained the authorization gate.
+- [x] Synthetic browser/store tests cover a 1,020-track active queue, a mirror starting from a later window, stale positional commands and repeated IDs. Tests cover pause-confirmed transfer, a paused refresh and coordinator recovery after a simulated back/forward-cache return.
+- [x] Synthetic media tests cover ten hidden transitions and a blocked third-track prepared handoff, one foreground retry on the same source and deliberate Pause before unlock.
+- [x] React DOM and IndexedDB fixtures cover the direct song action, duplicate taps, waiting for connectivity, status after durable commit, failure/retry, existing complete bytes and pin distinction. Backup coverage checks malformed, duplicate, History-cap and unusable input. Playlist faults after destination creation and item persistence both resume with one destination, original title/cap and exact counts.
+- [x] Synthetic download enqueue storage work, Node 22/fake IndexedDB with 1,750 audio metadata records and 40 pins, 40 paired samples. Old summary and settings update p50/p95 **55.634/63.344 ms**. New targeted settings transaction p50/p95 **0.029/0.073 ms**. This isolates storage work and excludes browser rendering, provider first byte, transfer and the eventual audio write.
+- [ ] Physical Samsung A07 installed Chrome PWA. Standard playlist and radio on Wi-Fi and mobile data, each at least 30 minutes and ten locked transitions. Check third track, notification persistence, Bluetooth, Next/Previous, Pause during loading, and unlock or reconnect recovery. Include A15 where available.
+- [ ] Real one-song download and locked offline playback in airplane mode. Record click-to-queue, time to first byte, click-to-ready and audible transition gap on representative songs. Verify opt-in, storage limits, account/installation and existing pin protection on an upgraded PWA.
+- [ ] Live provider and tunnel checks and paired rollback against copied staging data.
+
+---
+
 # Current release acceptance — 25 November 2026
 
 - [x] Source fixtures cover fixed gain and fallback, safety peaks and Off, stale worklet attachment, volume/mute, SSE admission, storage failure and large Backup restore, preference migration and YouTube History retry.

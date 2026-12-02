@@ -1,3 +1,4 @@
+import { backupBodyLimit, previewLibraryBackup } from "../../../server/src/library.js";
 import { getLang, getT, isLang, useI18n } from "../i18n";
 import { usePlayer } from "../player/player";
 import { cleanAppearance, currentAppearance, useAppearance, type Appearance } from "../stores/appearance";
@@ -72,15 +73,23 @@ export function summarize(backup: Backup) {
   const playlists = Array.isArray(lib.playlists) ? lib.playlists : [];
   return {
     playlists: playlists.length,
-    playlistTracks: playlists.reduce((n, p) => n + (Array.isArray(p.tracks) ? p.tracks.length : 0), 0),
+    playlistTracks: playlists.reduce((n, p) => n + (Array.isArray(p?.tracks) ? p.tracks.length : 0), 0),
     favorites: Array.isArray(lib.favorites) ? lib.favorites.length : 0,
     history: Array.isArray(lib.history) ? lib.history.length : 0,
     exportedAt: new Date(backup.exportedAt),
   };
 }
 
-export async function restoreBackup(backup: Backup, mode: "merge" | "replace", applySettings: boolean): Promise<ImportResult> {
-  const result = await useLibrary.getState().importLibrary(backup, mode);
+export function inspectBackup(backup: Backup, mode: "merge" | "replace") {
+  const body = JSON.stringify({ backup, mode, ...(mode === "replace" && { confirmSkipped: true }) });
+  if (new TextEncoder().encode(body).byteLength > backupBodyLimit) throw new Error(getT().backup.tooLarge);
+  if (mode !== "replace") return null;
+  try { return previewLibraryBackup(backup.library); }
+  catch { throw new Error(getT().backup.notBackup); }
+}
+
+export async function restoreBackup(backup: Backup, mode: "merge" | "replace", applySettings: boolean, confirmSkipped = false): Promise<ImportResult> {
+  const result = await useLibrary.getState().importLibrary(backup, mode, confirmSkipped);
   const s = backup.settings;
   if (applySettings && s) {
     const player = usePlayer.getState();

@@ -32,7 +32,7 @@ interface LibraryState extends LibraryData {
   deletePlaylist: (id: string) => Promise<void>;
   addToPlaylist: (id: string, t: Track | Track[]) => Promise<void>;
   removeFromPlaylist: (id: string, trackId: string) => Promise<void>;
-  importLibrary: (backup: unknown, mode: "merge" | "replace") => Promise<ImportResult>;
+  importLibrary: (backup: unknown, mode: "merge" | "replace", confirmSkipped?: boolean) => Promise<ImportResult>;
 }
 
 const emptyData = (): LibraryData => ({
@@ -244,10 +244,10 @@ export function createLibraryStore(api: MusikeApi, messages: () => Messages, toa
             signal => api.removeFromPlaylist(id, trackId, signal), (data, p) => durable(replacePlaylist(data, p)));
         } catch (error) { report(error); }
       },
-      importLibrary: (backup, mode) => {
+      importLibrary: (backup, mode, confirmSkipped) => {
         const signal = scope.signal;
         return run(identity, async signal => {
-          const result = await api.importLibrary(backup, mode, signal);
+          const result = await api.importLibrary(backup, mode, signal, confirmSkipped);
           signal.throwIfAborted();
           return { result, summary: await api.librarySummary(signal) };
         }, (data, result) => fromSummary(data, result.summary)).then(({ result }) => {

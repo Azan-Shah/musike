@@ -82,3 +82,34 @@ test("version one replacement preserves large valid Favorites and rejects malfor
   await assert.rejects(library.importLibrary({ favorites: null }, "replace"), /Musike backup/);
   assert.equal((await library.getLibrary()).favorites.length, favorites.length);
 });
+
+test("Replace preview lists row positions and the write requires confirmation for skipped entries", async () => {
+  const history = Array.from({ length: 61 }, (_, index) => track(index + 1));
+  const input = { favorites: [track(90), track(90), {}], playlists: [null, { name: "Picks", tracks: [track(3), null] }], history };
+  const preview = lib.previewLibraryBackup(input);
+  assert.deepEqual(preview.issues, [
+    { collection: "playlists", row: 1, reason: "invalid" },
+    { collection: "playlists", playlist: { row: 2, name: "Picks" }, row: 2, reason: "invalid" },
+    { collection: "favorites", playlist: undefined, row: 2, reason: "duplicate" },
+    { collection: "favorites", playlist: undefined, row: 3, reason: "invalid" },
+    { collection: "history", playlist: undefined, row: 61, reason: "historyLimit" },
+  ]);
+  assert.ok(preview.usable);
+  assert.equal(preview.history, 60);
+
+  let writes = 0;
+  const library = lib.createLibrary({ read: async () => JSON.stringify({ favorites: [track(1)], playlists: [], history: [] }),
+    write: async () => { writes++; } });
+  await assert.rejects(library.importLibrary(input, "replace"), /confirm replacement/);
+  assert.equal(writes, 0);
+  assert.equal((await library.getFavorites())[0]?.id, track(1).id);
+  const restored = await library.importLibrary(input, "replace", true);
+  assert.equal(restored.skipped, preview.issues.length);
+  assert.equal((await library.getFavorites())[0]?.id, track(90).id);
+  const unusable = { favorites: [], history: [], playlists: [{ name: "Invalid tracks only", tracks: [null] }] };
+  assert.equal(lib.previewLibraryBackup(unusable).usable, false);
+  await assert.rejects(library.importLibrary(unusable, "replace", true), /Musike backup/);
+  assert.equal(writes, 1);
+  await library.importLibrary({ favorites: [], playlists: [], history: [] }, "replace", true);
+  assert.equal((await library.getFavorites()).length, 0);
+});

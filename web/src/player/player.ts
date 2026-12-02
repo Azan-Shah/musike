@@ -76,6 +76,7 @@ export interface PlayerState {
   warmUpcoming: () => void;
   stopSession: () => void;
   suspendOutput: () => void;
+  wantsPlayback: () => boolean;
   resumeOutput: (snapshot: SharedPlayback) => void;
 }
 
@@ -94,6 +95,8 @@ const completePreload = new PlaybackWindow(fetch, 16 * 1024 * 1024, (id, blob) =
 }, offlineAudioBlob);
 const normalization = new AudioNormalization();
 let automaticTrack = false;
+let hiddenPlayBlocked = false;
+let resumeBlockedHandoff: () => void;
 let endedToken = -1;
 let activeBlob: string | null = null;
 let recoveryId = "";
@@ -181,11 +184,22 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   function play(media: HTMLMediaElement, fallback?: () => void) {
     const mine = token;
+    const wasHidden = document.visibilityState === "hidden";
     const current = () => mine === token && !sessionLost && playbackCanOutput() && activeMedia() === media;
     normalization.start(media, current);
     media.play().then(() => { if (current() && !media.paused) normalization.playing(media); }).catch((err: DOMException) => {
-      if (mine !== token || err.name === "AbortError") return; // src changed mid-start
-      if (err.name === "NotAllowedError") { if (fallback) fallback(); else { resumeWanted = false; set({ status: "paused" }); } } // autoplay blocked
+      if (!current() || err.name === "AbortError") return;
+      if (err.name !== "NotAllowedError") return;
+      if (fallback) { fallback(); return; }
+      if (automaticTrack && resumeWanted && wasHidden) {
+        // A platform policy can block a hidden handoff. Retain intent for one foreground attempt.
+        hiddenPlayBlocked = true;
+        recordPlayback("player.hidden_play_blocked", mediaFields(media));
+        if (document.visibilityState !== "hidden") resumeBlockedHandoff();
+        return;
+      }
+      resumeWanted = false;
+      set({ status: "paused" });
     });
   }
 
@@ -198,6 +212,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (!track) return;
     if (recoveryId !== track.id) { recoveryId = track.id; recoveryCount = 0; unlockRecoveryUsed = false; }
     resumeWanted = opts.autoplay !== false;
+    hiddenPlayBlocked = false;
     if (!opts.disablePreload) unlockPending = false;
     recoveryPaused = false;
     const offline = !!useSession.getState().offline;
@@ -414,6 +429,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (s.index < s.queue.length - 1) return load(s.index + 1, { automatic: true });
     if (s.repeat === "all" && s.queue.length) return load(0, { automatic: true });
     if (s.autoRadio && !useSession.getState().offline) return void continueWithRadio();
+    resumeWanted = false;
     set({ status: "paused", position: 0 });
   }
 
@@ -489,7 +505,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
     }).catch(() => { if (mine === token) report(getT().features.networkFailure, undefined, "network"); });
   }
 
-  onLoadingDeadline = () => { loadingAt = Date.now(); const media = activeMedia(); if (media && resumeWanted) onError(media, true); };
+  onLoadingDeadline = () => { loadingAt = Date.now(); const media = activeMedia(); if (media && resumeWanted && !hiddenPlayBlocked) onError(media, true); };
+  resumeBlockedHandoff = () => {
+    const media = activeMedia();
+    if (!hiddenPlayBlocked || !resumeWanted || !media || !playbackCanOutput() || sessionLost) return;
+    hiddenPlayBlocked = false;
+    recordPlayback("player.unlock_handoff", mediaFields(media));
+    play(media);
+  };
 
   function wire(media: HTMLMediaElement) {
     const isActive = () => activeMedia() === media;
@@ -510,6 +533,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     });
     media.addEventListener("playing", () => {
       if (!isActive() || media.paused) return;
+      hiddenPlayBlocked = false;
       normalization.playing(media);
       loadingAt = Date.now(); set({ status: "playing", statusText: null });
       onStarted();
@@ -623,7 +647,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (i < 0 || i >= s.queue.length) return;
       const removed = s.queue[i];
       const queue = s.queue.filter((_, j) => j !== i);
-      const original = s.original?.filter((t) => t !== removed) ?? null;
+      const original = s.original?.slice() ?? null;
+      const originalIndex = removed && original ? original.indexOf(removed) : -1;
+      if (originalIndex >= 0) original?.splice(originalIndex, 1);
       if (i < s.index) return set({ queue, original, index: s.index - 1 });
       if (i > s.index) return set({ queue, original });
       // Removing the current track: move on to whatever takes its place.
@@ -660,7 +686,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const s = get();
       if (retryTimer || s.status === "loading" && resumeWanted) {
         completePreload.clear();
-        cancelRetry(); resumeWanted = false; unlockPending = false; token++; activeMedia()?.pause(); loaded = null; set({ status: "paused", statusText: null }); return;
+        cancelRetry(); resumeWanted = false; hiddenPlayBlocked = false; unlockPending = false; token++; activeMedia()?.pause(); loaded = null; set({ status: "paused", statusText: null }); return;
       }
       const track = s.queue[s.index];
       if (!track) return;
@@ -724,9 +750,16 @@ export const usePlayer = create<PlayerState>((set, get) => {
         set({ shuffle: true, original: s.queue, queue: current ? [current, ...shuffled(rest)] : shuffled(rest), index: 0 });
         return;
       }
-      const present = new Set(s.queue);
-      const base = (s.original ?? s.queue).filter((t) => present.has(t));
-      const extra = s.queue.filter((t) => !base.includes(t));
+      const remaining = new Map<Track, number>();
+      for (const track of s.queue) remaining.set(track, (remaining.get(track) ?? 0) + 1);
+      const take = (track: Track) => {
+        const count = remaining.get(track) ?? 0;
+        if (!count) return false;
+        remaining.set(track, count - 1);
+        return true;
+      };
+      const base = (s.original ?? s.queue).filter(take);
+      const extra = s.queue.filter(take);
       const queue = [...base, ...extra];
       set({ shuffle: false, original: null, queue, index: Math.max(0, current ? queue.indexOf(current) : 0) });
     },
@@ -749,9 +782,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     setAutoRadio: (autoRadio) => set({ autoRadio }),
+    wantsPlayback: () => resumeWanted,
     suspendOutput: () => {
       completePreload.clear(); if (activeBlob) { URL.revokeObjectURL(activeBlob); activeBlob = null; }
-      cancelRetry(); resumeWanted = false; unlockPending = false; token++; loaded = null; pendingSeek = 0;
+      cancelRetry(); resumeWanted = false; hiddenPlayBlocked = false; unlockPending = false; token++; loaded = null; pendingSeek = 0;
       radioJob?.controller.abort(); manualRadio?.abort();
       if (warmTimer) { clearTimeout(warmTimer); warmTimer = null; }
       for (const media of [audio, videoEl]) {
@@ -850,6 +884,7 @@ function restorePlayback() {
   recordPlayback("page.resume"); void flushPlaybackEvents();
   const state = usePlayer.getState(); state.warmUpcoming();
   if (resumeWanted && document.visibilityState !== "hidden") { unlockPending = true;
+    resumeBlockedHandoff();
     if (playbackCanOutput() && state.status === "playing") {
       const generation = token;
       normalization.start(mediaFor(state.mediaKind), () => generation === token && playbackCanOutput() && !sessionLost);

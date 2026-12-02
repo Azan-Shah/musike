@@ -308,3 +308,27 @@ test("ten hidden automatic complete-body transitions keep one output element and
     }
   } finally { await f.cleanup(); }
 });
+
+test("a third-track hidden play denial retries the prepared source on unlock and respects Pause", async () => {
+  const f = await harness(); const p = () => f.player.getState();
+  try {
+    f.h.transport = async () => new Response("complete", { headers: { "content-type": "audio/mp4", "content-length": "8" } });
+    p().setAutoRadio(false); p().playList([track(1), track(2), track(3), track(4)]); await f.tick();
+    const audio = f.h.elements[0];
+    f.document.visibilityState = "hidden";
+    audio.emit("ended"); await f.tick(); assert.equal(p().index, 1);
+    audio.rejectPlay = true;
+    audio.emit("ended"); await f.tick();
+    assert.equal(p().index, 2); assert.ok(audio.src.startsWith("blob:"));
+    assert.equal(p().status, "loading"); assert.equal(navigator.mediaSession.playbackState, "playing");
+    const sources = f.h.sources.length;
+    audio.rejectPlay = false; f.document.visibilityState = "visible";
+    f.document.dispatchEvent(new Event("visibilitychange")); await f.tick();
+    assert.equal(p().status, "playing"); assert.equal(f.h.sources.length, sources);
+    f.document.visibilityState = "hidden"; audio.rejectPlay = true;
+    audio.emit("ended"); await f.tick(); assert.equal(p().index, 3);
+    f.h.handlers.get("pause")(); audio.rejectPlay = false; f.document.visibilityState = "visible";
+    f.document.dispatchEvent(new Event("visibilitychange")); await f.tick();
+    assert.equal(p().status, "paused"); assert.ok(audio.paused);
+  } finally { await f.cleanup(); }
+});

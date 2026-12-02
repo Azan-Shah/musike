@@ -26,7 +26,7 @@ test("two browser tabs share one installation and only the lock holder outputs, 
   const until = async (check: () => boolean) => { for (let n = 0; n < 400; n++) { if (check()) return; await new Promise(r => setTimeout(r, 5)); } throw new Error("Tab condition did not become true"); };
   let registrations = 0;
   const request = async (url: string, body: any) => {
-    if (url.endsWith("/devices")) { registrations++; return sync.register("owner", "session", body.clientId, body.name, body.instanceId); }
+    if (url.endsWith("/devices")) { registrations++; return sync.register("owner", "session", body.clientId, body.name, body.instanceId, body.restore); }
     return sync.act("owner", "session", body.deviceId, body);
   };
   const globals = { sessionStorage: storage, localStorage: storage, BroadcastChannel: Channel,
@@ -67,9 +67,9 @@ test("two browser tabs share one installation and only the lock holder outputs, 
       let audible = false; const listeners = new Set<any>();
       const store: any = { getState: () => state, setState: (patch: object) => { const old = state; state = { ...state, ...patch }; listeners.forEach(fn => fn(state, old)); }, subscribe: (fn: any) => { listeners.add(fn); return () => listeners.delete(fn); } };
       const noop = () => {};
-      state = { ...state, suspendOutput: () => { audible = false; store.setState({ status: "paused" }); }, resumeOutput: (snapshot: object) => { audible = true; store.setState({ ...snapshot, status: "playing" }); },
+      state = { ...state, suspendOutput: () => { audible = false; store.setState({ status: "paused" }); }, resumeOutput: (snapshot: { status: string }) => { audible = snapshot.status === "playing"; store.setState(snapshot); },
         playList: (queue: any[]) => { audible = true; store.setState({ queue, status: "playing" }); }, seek: (position: number) => store.setState({ position }),
-        playTrack: noop, playNext: noop, addToQueue: noop, removeAt: noop, jumpTo: noop, clearUpcoming: noop, startRadio: noop, toggle: noop, next: noop, prev: noop, toggleShuffle: noop, cycleRepeat: noop, setAutoRadio: noop };
+        playTrack: noop, playNext: noop, addToQueue: noop, removeAt: noop, jumpTo: noop, clearUpcoming: noop, startRadio: noop, toggle: () => { audible = !audible; store.setState({ status: audible ? "playing" : "paused" }); }, next: noop, prev: noop, toggleShuffle: noop, cycleRepeat: noop, setAutoRadio: noop };
       const stop = mod.startPlaybackSync(store); stops.push(stop); clients.push({ mod, store, audible: () => audible, stop });
     }
     await until(() => clients[0].mod.usePlaybackDevices.getState().connected);
@@ -82,6 +82,15 @@ test("two browser tabs share one installation and only the lock holder outputs, 
     const after = clients[1].mod.usePlaybackDevices.getState().view;
     assert.equal(before.deviceId, after.deviceId); assert.equal(after.devices.length, 1); assert.ok(after.epoch > before.epoch);
     assert.equal(clients[0].audible(), false);
+    clients[1].store.getState().toggle();
+    await until(() => clients[1].mod.usePlaybackDevices.getState().view.snapshot.status === "paused");
+    browser.dispatchEvent(new Event("pagehide"));
+    const restorePage = new Event("pageshow");
+    Object.defineProperty(restorePage, "persisted", { value: true });
+    browser.dispatchEvent(restorePage);
+    await until(() => registrations === 3 && clients[1].mod.playbackCanOutput() && clients[1].store.getState().queue.length === 1);
+    assert.equal(clients[1].audible(), false);
+    assert.equal(clients[1].store.getState().position, 60);
   } finally {
     stops.forEach(stop => stop()); await new Promise(r => setTimeout(r, 20));
     await sync.close(); await accounts.close(); config.dataDir = previous;

@@ -6,14 +6,15 @@ import { accountRequest } from "../stores/session";
 import { getT } from "../i18n";
 import { toast } from "../stores/ui";
 import type { Track } from "./types";
+import type { QueueWindow } from "../../../server/src/playbackSync.js";
 import type { usePlayer } from "../player/player";
 
 export interface SharedPlayback {
   queue: Track[]; original: Track[] | null; index: number; position: number; duration: number; status: "idle" | "loading" | "playing" | "paused" | "error";
-  shuffle: boolean; repeat: "off" | "all" | "one"; autoRadio: boolean;
+  shuffle: boolean; repeat: "off" | "all" | "one"; autoRadio: boolean; queueWindow?: QueueWindow;
 }
 interface View { takeoverAvailable?: boolean; deviceId: string; active: string | null; epoch: number; revision: number; updatedAt: number; snapshot: SharedPlayback;
-  devices: { id: string; name: string; online: boolean }[]; command: { id: string; action: string; args: unknown[] } | null; transfer: string | null; }
+  devices: { id: string; name: string; online: boolean }[]; command: { id: string; action: string; args: unknown[]; queueRevision?: string } | null; transfer: string | null; }
 export const usePlaybackDevices = create<{ enabled: boolean; connected: boolean; view: View | null; error: string }>(() => ({ enabled: false, connected: false, view: null, error: "" }));
 let allowed = true;
 let jamControl: ((action: string, args: unknown[]) => unknown) | null = null;
@@ -33,20 +34,54 @@ const actions = ["playList", "playTrack", "playNext", "addToQueue", "removeAt", 
 // sessionStorage is cloned by some new-tab flows. An output identity belongs to this
 // live document, so two tabs can never receive the same output grant accidentally.
 const documentClientId = crypto.randomUUID();
+const positional = (action: string) => action === "jumpTo" || action === "removeAt";
+type RestoreIntent = { epoch: number; position: number; play: boolean };
+
+function queueProjection(store: Store) {
+  let previous: { source: Track[]; order: Track[] | null; queue: Track[]; original: Track[] | null; window: QueueWindow } | undefined;
+  return (): SharedPlayback => {
+    const s = store.getState();
+    const offset = s.queue.length > 500 ? Math.max(0, s.index - 100) : 0;
+    if (!previous || previous.source !== s.queue || previous.order !== s.original || previous.window.offset !== offset) {
+      const queue = s.queue.slice(offset, offset + 500);
+      const counts = new Map<string, number>();
+      for (const track of queue) counts.set(track.id, (counts.get(track.id) ?? 0) + 1);
+      const original = s.original?.filter(track => {
+        const count = counts.get(track.id) ?? 0;
+        if (!count) return false;
+        counts.set(track.id, count - 1);
+        return true;
+      }) ?? null;
+      previous = { source: s.queue, order: s.original, queue, original, window: { revision: crypto.randomUUID(), offset } };
+    }
+    return { queue: previous.queue, original: previous.original, queueWindow: previous.window,
+      index: Math.max(0, Math.min(previous.queue.length - 1, s.index - offset)),
+      position: s.position, duration: s.duration, status: s.status, shuffle: s.shuffle, repeat: s.repeat, autoRadio: s.autoRadio };
+  };
+}
+
+function currentQueuePosition(snapshot: SharedPlayback, index: number, revision?: string) {
+  if (index < 0 || index >= snapshot.queue.length || (revision ? revision !== snapshot.queueWindow?.revision : snapshot.queueWindow?.offset)) return null;
+  return index + (snapshot.queueWindow?.offset ?? 0);
+}
+
 /** Injected into the real player once AuthGate has established the owner. No server imports. */
-function startCoordinator(store: Store, clientId: string = documentClientId) {
+function startCoordinator(store: Store, snapshot: () => SharedPlayback, instanceId: string, clientId: string = documentClientId) {
+  const restoreKey = `musike:resume-output:${clientId}`;
+  let restore: RestoreIntent | undefined;
+  try {
+    const raw = sessionStorage.getItem(restoreKey);
+    if (raw && raw !== "yes") {
+      const value = JSON.parse(raw) as RestoreIntent;
+      if (Number.isSafeInteger(value.epoch) && Number.isFinite(value.position) && typeof value.play === "boolean") restore = value;
+    }
+  } catch { /* A blocked or stale storage entry does not authorize playback. */ }
   let stopped = false; let applying = false; let view: View | null = null; let seq = 0; let lastEpoch = -1;
   let controller: AbortController | null = null; let reconnect: ReturnType<typeof setTimeout> | null = null;
   let chain = Promise.resolve(); let lastCommand = ""; let transferAck = ""; let publishing = false; let dirty = false; let sentAt = 0;
   let lastPacketAt = Date.now();
   let transferAckAt = 0; let claimStarted = 0;
   const originals = new Map(actions.map((name) => [name, (store.getState() as unknown as Player)[name] as (...args: unknown[]) => unknown]));
-  const snapshot = (): SharedPlayback => {
-    const s = store.getState(); const start = Math.max(0, s.index - 100); const queue = s.queue.slice(start, start + 500);
-    const ids = new Set(queue.map((t) => t.id));
-    return { queue, original: s.original?.filter((t) => ids.has(t.id)).slice(0, 500) ?? null, index: s.index - start, position: s.position,
-      duration: s.duration, status: s.status, shuffle: s.shuffle, repeat: s.repeat, autoRadio: s.autoRadio };
-  };
   const fail = (error: unknown) => {
     if (!stopped) usePlaybackDevices.setState({ error: (error as Error).message || getT().features.syncFailure });
   };
@@ -56,8 +91,16 @@ function startCoordinator(store: Store, clientId: string = documentClientId) {
     if (stopped || view && next.revision < view.revision) return;
     // The player restores shuffle using track object membership. JSON transport loses
     // those shared references, so reconnect the original order to this queue's objects.
-    const byId = new Map(next.snapshot.queue.map((track) => [track.id, track]));
-    next = { ...next, snapshot: { ...next.snapshot, original: next.snapshot.original?.map((track) => byId.get(track.id)).filter((track): track is Track => !!track) ?? null } };
+    if (next.snapshot.original) {
+      const byId = new Map<string, Track[]>();
+      for (const track of next.snapshot.queue) {
+        const group = byId.get(track.id);
+        if (group) group.push(track);
+        else byId.set(track.id, [track]);
+      }
+      next = { ...next, snapshot: { ...next.snapshot, original: next.snapshot.original
+        .map(track => byId.get(track.id)?.shift()).filter((track): track is Track => !!track) } };
+    }
     const wasAllowed = allowed; view = next; allowed = next.active === next.deviceId;
     void rememberOutput(allowed && !next.transfer, next.active, next.deviceId, !!next.transfer);
     if (lastEpoch !== next.epoch) { seq = 0; lastEpoch = next.epoch; lastCommand = ""; }
@@ -84,9 +127,12 @@ function startCoordinator(store: Store, clientId: string = documentClientId) {
         if (!allowed || view?.transfer || view?.command?.id !== command.id) return;
         applying = true;
         try {
-          if (command.action === "resume") store.getState().resumeOutput({ ...next.snapshot, status: "playing" });
+          if (command.action === "resume") store.getState().resumeOutput({ ...next.snapshot, status: command.args[0] === false ? "paused" : "playing" });
           else if (command.action === "jam") store.getState().resumeOutput(command.args[0] as SharedPlayback);
-          else await originals.get(command.action)?.(...command.args);
+          else if (positional(command.action)) {
+            const index = currentQueuePosition(snapshot(), Number(command.args[0]), command.queueRevision);
+            if (index !== null) await originals.get(command.action)?.(index);
+          } else await originals.get(command.action)?.(...command.args);
           if (command.action === "seek" || command.action === "jam") recordPlayback("sync.command_applied", { reason: command.action, ms: Date.now() - receivedAt });
         } finally { applying = false; }
         await publishNow(command.id);
@@ -120,14 +166,21 @@ function startCoordinator(store: Store, clientId: string = documentClientId) {
       if (name === "seek") { recordPlayback("sync.seek_sent", { position: Number(args[0]) }); dirty = false; void publish(); }
       return result;
     }
-    try { const command = playbackCommand(name, args); return perform(async () => receive(await post({ type: "command", ...command }))); }
-    catch (error) { fail(error); }
+    try {
+      const command = playbackCommand(name, args);
+      const queueRevision = positional(name) ? view.snapshot.queueWindow?.revision : undefined;
+      const localStart = name === "playList" && !view.active && !view.transfer;
+      return perform(async () => {
+        if (localStart && !view?.active) receive(await post({ type: "claim", forLocalStart: true }));
+        if (localStart && allowed && !view?.transfer) { await original(...args); return; }
+        receive(await post({ type: "command", ...command, queueRevision }));
+      });
+    } catch (error) { fail(error); }
   };
   allowed = false; store.getState().suspendOutput(); store.setState(patches as Partial<ReturnType<Store["getState"]>>);
   usePlaybackDevices.setState({ enabled: true, connected: false });
   const unsubscribe = store.subscribe((state, previous) => {
     if (applying || !allowed) return;
-    if (state.queue.length > 500) { applying = true; store.setState(snapshot()); applying = false; dirty = true; void publish(); return; }
     const restarted = state.position + 1.2 < previous.position;
     const changed = restarted || state.queue !== previous.queue || state.index !== previous.index || state.status !== previous.status || state.shuffle !== previous.shuffle || state.repeat !== previous.repeat || state.autoRadio !== previous.autoRadio;
     if (changed || state.position !== previous.position) dirty = true;
@@ -160,14 +213,15 @@ function startCoordinator(store: Store, clientId: string = documentClientId) {
     if (stopped) return;
     reconnect = null;
     try {
-      const registered = await accountRequest<View>("/api/playback/devices", { clientId, name: deviceName(), instanceId: documentClientId });
+      const registered = await accountRequest<View>("/api/playback/devices", { clientId, name: deviceName(), instanceId, restore });
       if (stopped) return;
       receive(registered);
-      try {
-        const previous = sessionStorage.getItem(`musike:resume-output:${clientId}`);
-        sessionStorage.removeItem(`musike:resume-output:${clientId}`);
-        if (previous === "yes" && !registered.active) receive(await post({ type: "claim" }));
-      } catch { /* Storage is optional; never claim a different active output. */ }
+      if (restore && !registered.active && registered.epoch === restore.epoch + 1) {
+        try { receive(await post({ type: "claim", restorePlay: restore.play, restoreEpoch: restore.epoch })); }
+        catch (error) { fail(error); }
+      }
+      restore = undefined;
+      try { sessionStorage.removeItem(restoreKey); } catch { /* Optional storage. */ }
       controller = new AbortController();
       const response = await fetch(`/api/playback/updates?deviceId=${encodeURIComponent(registered.deviceId)}`, { credentials: "same-origin", redirect: "manual", signal: controller.signal });
       if (!response.ok || !response.headers.get("content-type")?.includes("text/event-stream")) throw new Error(getT().features.syncFailure);
@@ -203,16 +257,20 @@ function startCoordinator(store: Store, clientId: string = documentClientId) {
   addEventListener("online", resume);
   const pagehide = () => {
     if (!view || !allowed) return;
-    try { sessionStorage.setItem(`musike:resume-output:${clientId}`, "yes"); } catch {}
-    applying = true; store.getState().suspendOutput(); applying = false;
+    const state = store.getState();
+    const position = state.position;
+    if (!view.transfer) {
+      const intent: RestoreIntent = { epoch: view.epoch, position, play: state.wantsPlayback?.() ?? ["playing", "loading"].includes(state.status) };
+      try { sessionStorage.setItem(restoreKey, JSON.stringify(intent)); } catch { /* Optional storage. */ }
+    }
+    applying = true; state.suspendOutput(); applying = false;
     void fetch("/api/playback/sync", { method: "POST", credentials: "same-origin", keepalive: true, headers: { "content-type": "application/json", "x-musike-request": "1" },
-      body: JSON.stringify({ deviceId: view.deviceId, type: "snapshot", epoch: view.epoch, seq: ++seq, snapshot: { position: store.getState().position }, release: true }) }).catch(() => {});
+      body: JSON.stringify({ deviceId: view.deviceId, type: "snapshot", epoch: view.epoch, seq: ++seq, snapshot: { position }, release: true }) }).catch(() => {});
   };
-  addEventListener("pagehide", pagehide);
   void connect();
   return () => {
     pagehide();
-    stopped = true; alignJam = null; jamControl = null; claim = null; release = null; clearInterval(timer); if (reconnect) clearTimeout(reconnect); controller?.abort(); unsubscribe(); removeEventListener("online", resume); removeEventListener("pagehide", pagehide);
+    stopped = true; alignJam = null; jamControl = null; claim = null; release = null; clearInterval(timer); if (reconnect) clearTimeout(reconnect); controller?.abort(); unsubscribe(); removeEventListener("online", resume);
     applying = true; store.getState().suspendOutput(); store.setState(Object.fromEntries(originals)); allowed = true;
     usePlaybackDevices.setState({ enabled: false, connected: false, view: null, error: "" });
   };
@@ -229,6 +287,22 @@ export function deviceName() {
 
 /** One coordinator/output per account + browser installation. Other tabs mirror via bounded messages. */
 export function startPlaybackSync(store: Store) {
+  let dispose: (() => void) | undefined = attachPlaybackSync(store, documentClientId);
+  const hide = () => { dispose?.(); dispose = undefined; };
+  const show = (event: PageTransitionEvent) => {
+    if (event.persisted && !dispose) dispose = attachPlaybackSync(store, crypto.randomUUID());
+  };
+  addEventListener("pagehide", hide);
+  addEventListener("pageshow", show);
+  return () => {
+    hide();
+    removeEventListener("pagehide", hide);
+    removeEventListener("pageshow", show);
+  };
+}
+
+function attachPlaybackSync(store: Store, instanceId: string) {
+  const project = queueProjection(store);
   let owner: string | null = null; let installation = "";
   try {
     owner = sessionStorage.getItem("musike:user");
@@ -237,23 +311,27 @@ export function startPlaybackSync(store: Store) {
       installation = localStorage.getItem(key) ?? "pending";
     }
   } catch { /* Without durable storage/locks retain independent fenced document identities. */ }
-  if (!installation) return startCoordinator(store);
+  if (!installation) return startCoordinator(store, project, instanceId);
   const channel = new BroadcastChannel(`musike:device:${owner}`);
   const originals = new Map(actions.map(name => [name, store.getState()[name as keyof ReturnType<Store["getState"]>]]));
   let stopped = false; let leader = false; let dispose: (() => void) | undefined;
+  let mirrored: SharedPlayback | undefined;
   let releaseLock: (() => void) | undefined; const controller = new AbortController();
   allowed = false; store.getState().suspendOutput();
   const send = (data: unknown) => { if (!stopped) channel.postMessage(data); };
   const mirror = Object.fromEntries(actions.map(name => [name, (...args: unknown[]) => {
-    try { send({ type: "command", ...playbackCommand(name, args) }); } catch {}
+    try {
+      const queueRevision = positional(name) ? mirrored?.queueWindow?.revision : undefined;
+      send({ type: "command", ...playbackCommand(name, args), queueRevision });
+    } catch { /* A stale menu action can be retried after the next broadcast. */ }
   }]));
   store.setState(mirror);
   claim = (takeover = false) => { send({ type: "claim", takeover }); return Promise.resolve(); };
   release = () => { send({ type: "release" }); return Promise.resolve(); };
   const broadcast = () => {
-    const s = store.getState();
-    send({ type: "state", devices: usePlaybackDevices.getState(), snapshot: { queue: s.queue, original: s.original, index: s.index,
-      position: s.position, duration: s.duration, status: s.status, shuffle: s.shuffle, repeat: s.repeat, autoRadio: s.autoRadio } });
+    const devices = usePlaybackDevices.getState();
+    const snapshot = playbackCanOutput() ? project() : devices.view?.snapshot ?? project();
+    send({ type: "state", devices, snapshot });
   };
   channel.onmessage = event => {
     if (stopped) return;
@@ -265,10 +343,21 @@ export function startPlaybackSync(store: Store) {
       if (data.type === "claim") void claimPlayback(data.takeover === true);
       if (data.type === "release") void releasePlayback();
       if (data.type === "command") {
-        try { const c = playbackCommand(data.action, data.args); (store.getState() as unknown as Player)[c.action] &&
-          (store.getState() as unknown as Record<string, (...args: unknown[]) => unknown>)[c.action]?.(...c.args); } catch {}
+        try {
+          const c = playbackCommand(data.action, data.args);
+          const state = usePlaybackDevices.getState().view;
+          if (positional(c.action) && !playbackInJam()) {
+            const output = playbackCanOutput();
+            const snapshot = output ? project() : state?.snapshot;
+            const index = snapshot && currentQueuePosition(snapshot, Number(c.args[0]), data.queueRevision);
+            if (index == null) { broadcast(); return; }
+            if (output) c.args = [index];
+          }
+          (store.getState() as unknown as Record<string, (...args: unknown[]) => unknown>)[c.action]?.(...c.args);
+        } catch { /* Malformed or obsolete mirror message. */ }
       }
     } else if (data.type === "state") {
+      mirrored = data.snapshot;
       allowed = false; store.setState({ ...data.snapshot, buffered: 0, statusText: null });
       usePlaybackDevices.setState(data.devices);
     }
@@ -282,7 +371,7 @@ export function startPlaybackSync(store: Store) {
     const key = `musike:device:${owner}`;
     try { installation = localStorage.getItem(key) ?? crypto.randomUUID(); localStorage.setItem(key, installation); }
     catch { installation = documentClientId; }
-    dispose = startCoordinator(store, installation);
+    dispose = startCoordinator(store, project, instanceId, installation);
     const unsubscribe = usePlaybackDevices.subscribe(broadcast);
     let lastSent = 0;
     const playerSubscription = store.subscribe((s, old) => {
@@ -298,8 +387,6 @@ export function startPlaybackSync(store: Store) {
     controller.abort(); releaseLock?.(); channel.close();
     store.setState(Object.fromEntries(originals)); allowed = false;
     removeEventListener("musike:track-deleted", deleted);
-    removeEventListener("pagehide", stop);
   };
-  addEventListener("pagehide", stop);
   return stop;
 }

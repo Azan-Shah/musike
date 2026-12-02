@@ -88,7 +88,7 @@ export interface MusikeApi {
   deletePlaylist(id: string, signal?: AbortSignal): Promise<void>;
   addToPlaylist(id: string, t: Track | Track[], signal?: AbortSignal): Promise<Playlist>;
   removeFromPlaylist(id: string, trackId: string, signal?: AbortSignal): Promise<Playlist>;
-  importLibrary(backup: unknown, mode: "merge" | "replace", signal?: AbortSignal): Promise<ImportResult>;
+  importLibrary(backup: unknown, mode: "merge" | "replace", signal?: AbortSignal, confirmSkipped?: boolean): Promise<ImportResult>;
 
   system(): Promise<SystemInfo>;
   updateYtdlp(channel: Channel): Promise<SystemJob>;

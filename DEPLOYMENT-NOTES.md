@@ -1,3 +1,13 @@
+# Current delivery — 2 December 2026
+
+Extract `Musike_Remediation_Build_20261202.zip` into a fresh directory. It contains the complete source, matched `server/dist/server.mjs` and `web/dist/`, and a `RELEASE-SHA256.json` inventory. The older manifest and patch files document their original releases. Use the included matched build or rebuild both applications from these sources.
+
+For rebuilds use Node `22.23.5` and pnpm `10.14.0`. Run `pnpm install --frozen-lockfile`, `pnpm test`, `pnpm typecheck`, `pnpm build`, and `pnpm --filter @musike/server bundle`. Serve `web/dist` via the existing `MUSIKE_WEB_DIST` setting when running the compiled server. Stage against a copied data directory and preserve the corresponding instance secret and browser downloads. Auth-on and auth-off remain supported and the current build introduces no database schema migration.
+
+Stage the matched server and PWA together. Confirm the installed client is serving that build. Run the current physical playback and song-download matrix before promotion. Capture the existing bounded playback diagnostics, including `player.hidden_play_blocked`, `player.unlock_handoff`, `download.first_byte` and `download.ready` when those events occur. Use the existing deployment and rollback process. Complete or cancel active playlist imports before replacing the build. An interrupted import with a persisted item in the internal `adding` state should be resumed on this build before downgrading, since older builds do not recognize that checkpoint state.
+
+---
+
 # Current delivery — 25 November 2026
 
 Use the matched release package and [Hermes handoff](HERMES_DEPLOYMENT_HANDOFF_20261125.md). Keep the existing operator configuration, persistent data, instance secret, wrapper and client browser data. Auth-enabled staging should exercise the backed-up `audio-normalization-off-v1` migration and a second startup. The existing Dockerfile already contains FFmpeg. Its absence on other builds disables analysis and leaves fixed fallback playback available.

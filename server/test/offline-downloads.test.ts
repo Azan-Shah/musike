@@ -28,7 +28,7 @@ async function harness() {
     plugins: [{ name: "offline-platform", setup(p) { p.onLoad({ filter: /\.(ts|tsx)$/ }, args => mocks.has(args.path) ? { contents: mocks.get(args.path)!, loader: "ts" } : undefined); } }] });
   const file = path.join(dir, "offline.mjs"); await writeFile(file, result.outputFiles[0]!.text); const mod = await import(pathToFileURL(file).href);
   const settled = async () => { for (let n = 0; n < 300; n++) { await tick(); if (!mod.useOffline.getState().busy) return; } throw new Error("download did not settle"); };
-  return { mod, h, owner, settled, cleanup: async () => { mod.cancelOfflineDownloads(); await settled(); await purgeOfflineOwner(owner); for (const [key, value] of old) if (value) Object.defineProperty(globalThis, key, value); else delete (globalThis as any)[key]; await rm(dir, { recursive: true, force: true }); } };
+  return { mod, h, owner, browser, settled, cleanup: async () => { mod.cancelOfflineDownloads(); await settled(); await purgeOfflineOwner(owner); for (const [key, value] of old) if (value) Object.defineProperty(globalThis, key, value); else delete (globalThis as any)[key]; await rm(dir, { recursive: true, force: true }); } };
 }
 test("download admission rejects partial, video, empty and HTML responses; video catalog items use audio-only URLs", async () => {
   const f = await harness();
@@ -137,5 +137,33 @@ test("download reports exact incremental bytes and Favourites retains explicit p
     await f.mod.pinOfflinePlaylist(updated); await f.settled();
     assert.equal((await offlineSummary(f.owner)).entries.length, 2);
     assert.equal(f.h.requests.filter((url: string) => url.includes(track(1).id)).length, 1);
+  } finally { await f.cleanup(); }
+});
+
+test("a deduplicated song waits for connectivity and a failed song remains retryable", async () => {
+  const f = await harness();
+  const network = navigator as unknown as { onLine: boolean };
+  try {
+    await f.mod.setOfflineBudget(512, true);
+    network.onLine = false;
+    await Promise.all([f.mod.downloadOfflineTrack(track(1)), f.mod.downloadOfflineTrack(track(1))]);
+    assert.equal(f.mod.useOffline.getState().songs.length, 1);
+    assert.equal(f.mod.useOffline.getState().songs[0].status, "queued");
+    assert.equal(f.h.requests.length, 0);
+
+    f.h.fail = track(1).id;
+    network.onLine = true;
+    f.browser.dispatchEvent(new Event("online")); await f.settled();
+    assert.equal(f.h.requests.length, 1);
+    assert.equal(f.mod.useOffline.getState().songs[0].status, "failed");
+    assert.equal((await offlineSummary(f.owner)).entries.length, 0);
+
+    f.h.fail = "";
+    await f.mod.retryOfflineTrack(track(1).id); await f.settled();
+    assert.equal(f.mod.useOffline.getState().songs[0].status, "ready");
+    assert.equal((await offlineSummary(f.owner)).entries[0]?.id, track(1).id);
+    await f.mod.downloadOfflineTrack(track(1)); await f.settled();
+    assert.equal(f.h.requests.length, 2, "the existing committed body is reused");
+    assert.equal((await offlineSummary(f.owner)).pins.length, 0);
   } finally { await f.cleanup(); }
 });

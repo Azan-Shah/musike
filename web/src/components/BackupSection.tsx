@@ -1,21 +1,33 @@
 import { ArrowsMergeIcon, DownloadSimpleIcon, SwapIcon, UploadSimpleIcon } from "@phosphor-icons/react";
-import { useRef, useState } from "react";
-import { createBackup, downloadBackup, readBackup, restoreBackup, summarize, type Backup } from "../lib/backup";
+import { useMemo, useRef, useState } from "react";
+import { createBackup, downloadBackup, inspectBackup, readBackup, restoreBackup, summarize, type Backup } from "../lib/backup";
 import { useT } from "../i18n";
 import { cn } from "../lib/format";
 import { toast } from "../stores/ui";
+import { useListPage } from "../hooks/useListPage";
+import { ListPager } from "./ListPager";
 
 type Mode = "merge" | "replace";
 
 /** Export the library to a file and import it in another Musike browser or PWA session. */
 export function BackupSection() {
   const input = useRef<HTMLInputElement>(null);
+  const pickRevision = useRef(0);
   const [pending, setPending] = useState<{ backup: Backup; file: string } | null>(null);
   const [mode, setMode] = useState<Mode>("merge");
   const [withSettings, setWithSettings] = useState(true);
   const [busy, setBusy] = useState<"export" | "import" | null>(null);
   const [confirmReplace, setConfirmReplace] = useState(false);
   const t = useT();
+  const inspection = useMemo(() => {
+    if (!pending) return { preview: null, error: "" };
+    try { return { preview: inspectBackup(pending.backup, mode), error: "" }; }
+    catch (error) { return { preview: null, error: (error as Error).message }; }
+    // The selected file and mode determine the inspection. Translate again when the language changes.
+  }, [pending, mode, t]);
+  const issues = inspection.preview?.issues ?? [];
+  const issuePage = useListPage(issues, pending ?? "backup-skipped", 20);
+  const blocked = !!inspection.error || inspection.preview?.usable === false;
 
   const onExport = async () => {
     setBusy("export");
@@ -33,23 +45,26 @@ export function BackupSection() {
 
   const onPick = async (file: File | undefined) => {
     if (!file) return;
+    const revision = ++pickRevision.current;
+    setPending(null);
+    setConfirmReplace(false);
+    if (input.current) input.current.value = "";
     try {
-      setPending({ backup: await readBackup(file), file: file.name });
+      const backup = await readBackup(file);
+      if (revision !== pickRevision.current) return;
+      setPending({ backup, file: file.name });
       setMode("merge");
-      setConfirmReplace(false);
     } catch (e) {
-      toast((e as Error).message, "error");
-    } finally {
-      if (input.current) input.current.value = "";
+      if (revision === pickRevision.current) toast((e as Error).message, "error");
     }
   };
 
   const onImport = async () => {
-    if (!pending) return;
+    if (!pending || blocked || busy) return;
     if (mode === "replace" && !confirmReplace) return setConfirmReplace(true);
     setBusy("import");
     try {
-      const r = await restoreBackup(pending.backup, mode, withSettings);
+      const r = await restoreBackup(pending.backup, mode, withSettings, mode === "replace" && confirmReplace);
       const parts = [
         r.playlistsAdded && t.backup.newPlaylists(r.playlistsAdded),
         r.playlistsMerged && t.backup.updatedPlaylists(r.playlistsMerged),
@@ -66,7 +81,8 @@ export function BackupSection() {
     }
   };
 
-  const s = pending && summarize(pending.backup);
+  const summary = pending && summarize(pending.backup);
+  const s = summary && (inspection.preview ? { ...summary, ...inspection.preview } : summary);
   const action = "flex h-11 items-center justify-center gap-2 rounded-full text-sm font-medium transition-[transform,background-color] active:scale-[0.98] disabled:opacity-50";
 
   return (
@@ -156,6 +172,24 @@ export function BackupSection() {
             </label>
           )}
 
+          {blocked && <p role="alert" className="text-sm text-danger">{inspection.error || t.backup.noUsableRows}</p>}
+          {issues.length > 0 && (
+            <section className="flex flex-col gap-2 rounded-panel bg-surface-2 p-3 text-sm" aria-label={t.backup.skippedRows(issues.length)}>
+              <p className="font-medium">{t.backup.skippedRows(issues.length)}</p>
+              <ul className="divide-y divide-line">
+                {issuePage.items.map(issue => (
+                  <li key={`${issue.collection}:${issue.playlist?.row ?? 0}:${issue.row}`} className="break-words py-2">
+                    {issue.playlist
+                      ? t.backup.skippedPlaylistTrack(issue.playlist.name, issue.playlist.row, issue.row)
+                      : t.backup.skippedRow(t.backup.backupCollections[issue.collection], issue.row)}
+                    <span className="block text-fg-2">{t.backup.skipReasons[issue.reason]}</span>
+                  </li>
+                ))}
+              </ul>
+              <ListPager {...issuePage} total={issues.length} />
+            </section>
+          )}
+
           {confirmReplace && (
             <p role="alert" className="text-sm text-danger">
               {t.backup.confirmReplace}
@@ -168,7 +202,7 @@ export function BackupSection() {
             </button>
             <button
               type="button"
-              disabled={busy === "import"}
+              disabled={!!busy || blocked}
               onClick={() => void onImport()}
               className={cn(
                 "h-11 rounded-full px-6 text-sm font-semibold transition-transform active:scale-[0.97] disabled:opacity-50",

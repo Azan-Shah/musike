@@ -4,11 +4,12 @@ import { fail } from "./accounts.js";
 import { sanitizeTrack } from "./library.js";
 import type { Track } from "./types.js";
 
+export interface QueueWindow { revision: string; offset: number; }
 export interface PlaybackSnapshot {
   queue: Track[]; original: Track[] | null; index: number; position: number; duration: number;
-  status: "idle" | "loading" | "playing" | "paused" | "error"; shuffle: boolean; repeat: "off" | "all" | "one"; autoRadio: boolean;
+  status: "idle" | "loading" | "playing" | "paused" | "error"; shuffle: boolean; repeat: "off" | "all" | "one"; autoRadio: boolean; queueWindow?: QueueWindow;
 }
-export interface PlaybackCommand { id: string; action: string; args: unknown[]; at: number; }
+export interface PlaybackCommand { id: string; action: string; args: unknown[]; at: number; queueRevision?: string; }
 export interface SyncView {
   deviceId: string; active: string | null; epoch: number; revision: number; updatedAt: number; snapshot: PlaybackSnapshot;
   takeoverAvailable: boolean; devices: { id: string; name: string; online: boolean }[]; command: PlaybackCommand | null; transfer: string | null;
@@ -29,6 +30,7 @@ function tracks(value: unknown): Track[] {
   if (!Array.isArray(value) || value.length > 500) throw fail(400, "Invalid playback queue (maximum 500)");
   return value.map(sanitizeTrack);
 }
+const validRevision = (value: unknown): value is string => typeof value === "string" && /^[\w-]{8,80}$/.test(value);
 export function cleanSnapshot(value: unknown): PlaybackSnapshot {
   const s = value as PlaybackSnapshot;
   if (!s || typeof s !== "object" || !finite(s.position, 604800) || !finite(s.duration, 604800) || !Number.isInteger(s.index) ||
@@ -36,7 +38,12 @@ export function cleanSnapshot(value: unknown): PlaybackSnapshot {
     typeof s.shuffle !== "boolean" || typeof s.autoRadio !== "boolean") throw fail(400, "Invalid playback state");
   const queue = tracks(s.queue); const original = s.original === null ? null : tracks(s.original);
   if (s.index < 0 || s.index >= Math.max(1, queue.length)) throw fail(400, "Invalid playback index");
-  return { queue, original, index: s.index, position: s.position, duration: s.duration, status: s.status, shuffle: s.shuffle, repeat: s.repeat, autoRadio: s.autoRadio };
+  const window = s.queueWindow;
+  if (window !== undefined && (!window || !validRevision(window.revision) || !Number.isSafeInteger(window.offset) || window.offset < 0)) {
+    throw fail(400, "Invalid playback queue window");
+  }
+  return { queue, original, index: s.index, position: s.position, duration: s.duration, status: s.status, shuffle: s.shuffle,
+    repeat: s.repeat, autoRadio: s.autoRadio, ...(window && { queueWindow: { revision: window.revision, offset: window.offset } }) };
 }
 export function cleanCommand(action: unknown, args: unknown): { action: string; args: unknown[] } {
   if (typeof action !== "string" || !Array.isArray(args)) throw fail(400, "Invalid playback command");
@@ -84,6 +91,9 @@ export class PlaybackSync {
       takeoverAvailable: !!room.active && !this.live(room.devices.get(room.active)), devices: [...room.devices.values()].map((d) => ({ id: d.id, name: d.name, online: this.live(d) })),
       command: room.active === id && room.commands[0] && this.now() - room.commands[0].at < 15000 ? room.commands[0] : null, transfer: room.transfer };
   }
+  private enqueueResume(room: Room, play = true) {
+    if (room.snapshot.queue.length) room.commands.push({ id: randomUUID(), action: "resume", args: play ? [] : [false], at: this.now() });
+  }
   private async save(user: string, room: Room) {
     await this.accounts.db.run("INSERT INTO playback_state(user_id,json,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET json=excluded.json,updated_at=excluded.updated_at",
       [user, JSON.stringify({ active: room.active, epoch: room.epoch, revision: room.revision, snapshot: room.snapshot }), this.now()]);
@@ -95,7 +105,7 @@ export class PlaybackSync {
     for (const d of room.devices.values()) for (const send of d.listeners) send(this.view(room, d.id));
     if (notify && room.active && this.now() - (room.devices.get(room.active)?.seen ?? 0) < 45000) this.onChange?.(user, room.snapshot);
   }
-  async register(user: string, session: string, clientId: unknown, name: unknown, instance?: unknown) {
+  async register(user: string, session: string, clientId: unknown, name: unknown, instance?: unknown, restore?: unknown) {
     if (typeof clientId !== "string" || !/^[\w-]{8,80}$/.test(clientId)) throw fail(400, "Invalid client identity");
     if (instance !== undefined && (typeof instance !== "string" || !/^[\w-]{8,80}$/.test(instance))) throw fail(400, "Invalid document identity");
     return this.accounts.lock(`playback:${user}`, async () => {
@@ -113,9 +123,13 @@ export class PlaybackSync {
       if (typeof name === "string") device.name = name.replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 40) || "Browser";
       // A refresh keeps the installation row, but starts a new epoch. Never restore an old grant over another installation.
       if (replaced && room.active === id) {
+        const hint = restore as { epoch?: unknown; position?: unknown; play?: unknown } | undefined;
+        const sameGrant = hint?.epoch === room.epoch && finite(hint.position, 604800) && typeof hint.play === "boolean";
+        const play = sameGrant ? hint?.play === true : ["playing", "loading"].includes(room.snapshot.status);
+        const position = sameGrant ? hint!.position as number : room.snapshot.position;
         room.epoch++; room.seq = 0; room.transfer = null; room.commands = [];
-        room.snapshot = { ...room.snapshot, status: "paused" };
-        if (room.snapshot.queue.length) room.commands.push({ id: randomUUID(), action: "resume", args: [], at: this.now() });
+        room.snapshot = { ...room.snapshot, position, status: "paused" };
+        this.enqueueResume(room, play);
         await this.changed(user, room);
       }
       return this.view(room, id);
@@ -153,6 +167,7 @@ export class PlaybackSync {
       if (++device.count > 120) throw fail(429, "Playback command rate limit reached");
       if (input.type === "ping") return this.view(room, id);
       if (input.type === "claim") {
+        if (input.forLocalStart === true && room.active) return this.view(room, id);
         // A pending transfer whose old device never acknowledged blocks claims and
         // commands with 409s forever (retries used to reset its clock). Expire it so
         // a fresh claim can start over instead of surfacing "Take over" for a
@@ -161,7 +176,7 @@ export class PlaybackSync {
         if (room.active && room.active !== id && !this.live(room.devices.get(room.active))) {
           if (input.takeover !== true) throw fail(409, "Previous output is unreachable. Use Take over playback.");
           room.active = id; room.snapshot = { ...room.snapshot, status: "paused" }; room.epoch++; room.seq = 0; room.commands = []; room.transfer = null;
-          if (room.snapshot.queue.length) room.commands.push({ id: randomUUID(), action: "resume", args: [], at: this.now() });
+          this.enqueueResume(room);
           await this.changed(user, room); return this.view(room, id);
         }
         if (room.transfer && room.transfer !== id) throw fail(409, "Another playback transfer is pending");
@@ -170,8 +185,12 @@ export class PlaybackSync {
           // expiry above can never fire while the old device ignores the handshake.
           if (room.transfer !== id) { room.transfer = id; room.transferAt = this.now(); } // The old device must actually pause and acknowledge before a grant.
         } else if (!room.active) {
+          // A refresh may reclaim its own just-released grant. It never transfers another output.
+          if (input.restorePlay !== undefined && (typeof input.restorePlay !== "boolean" || input.restoreEpoch !== room.epoch - 1)) {
+            throw fail(409, "Playback output changed");
+          }
           room.active = id; room.epoch++; room.seq = 0;
-          if (room.snapshot.queue.length) room.commands.push({ id: randomUUID(), action: "resume", args: [], at: this.now() });
+          if (input.forLocalStart !== true) this.enqueueResume(room, input.restorePlay !== false);
         }
         await this.changed(user, room); return this.view(room, id);
       }
@@ -195,12 +214,15 @@ export class PlaybackSync {
       }
       if (input.type === "command") {
         const command = cleanCommand(input.action, input.args);
+        const positional = command.action === "jumpTo" || command.action === "removeAt";
+        const queueRevision = positional ? room.snapshot.queueWindow?.revision : undefined;
+        if (positional && input.queueRevision !== undefined && input.queueRevision !== queueRevision) throw fail(409, "Playback queue changed");
         if (room.transfer) throw fail(409, "Wait for playback transfer");
         if (room.active && this.now() - (room.devices.get(room.active)?.seen ?? 0) >= 45000) throw fail(409, "The active device is offline");
         room.commands = room.commands.filter((c) => this.now() - c.at < 15000);
         if (!room.active) { room.active = id; room.epoch++; room.seq = 0; }
         if (room.commands.length >= 20) throw fail(429, "Too many playback commands");
-        room.commands.push({ ...command, id: randomUUID(), at: this.now() });
+        room.commands.push({ ...command, ...(queueRevision && { queueRevision }), id: randomUUID(), at: this.now() });
         await this.changed(user, room); return this.view(room, id);
       }
       throw fail(400, "Invalid synchronization action");

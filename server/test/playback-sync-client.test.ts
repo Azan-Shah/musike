@@ -37,7 +37,7 @@ test("browser sync coordinators preserve sole outputs across transfers and cross
   async function client(session: string, owner = user) {
     const values = new Map(); set("sessionStorage", { getItem: (key: string) => values.get(key), setItem: (key: string, value: string) => values.set(key, value) });
     const h = { request: async (url: string, body: Record<string, unknown>) => {
-      if (url.endsWith("/devices")) { const v = await sync.register(owner, session, body.clientId, body.name); sessions.set(v.deviceId, session); owners.set(v.deviceId, owner); return v; }
+      if (url.endsWith("/devices")) { const v = await sync.register(owner, session, body.clientId, body.name, body.instanceId, body.restore); sessions.set(v.deviceId, session); owners.set(v.deviceId, owner); return v; }
       return sync.act(owner, session, body.deviceId as string, body);
     } };
     set("__syncHarness", h);
@@ -57,7 +57,9 @@ test("browser sync coordinators preserve sole outputs across transfers and cross
     state = { ...state, playList: (queue: any[], index = 0) => { output.push(`${session}:play`); store.setState({ queue, index, status: "playing", duration: 180 }); },
       toggle: () => store.setState({ status: state.status === "playing" ? "paused" : "playing" }), seek: (position: number) => store.setState({ position }),
       suspendOutput: () => { output.push(`${session}:pause`); store.setState({ status: "paused" }); }, resumeOutput: (snapshot: any) => { output.push(`${session}:play`); store.setState({ ...snapshot, status: snapshot.status }); },
-      playTrack: noop, playNext: noop, addToQueue: noop, removeAt: noop, jumpTo: noop, clearUpcoming: noop, startRadio: noop, next: noop, prev: noop, toggleShuffle: noop, cycleRepeat: noop, setAutoRadio: noop };
+      playTrack: noop, playNext: noop, addToQueue: noop,
+      removeAt: (index: number) => store.setState({ queue: state.queue.filter((_: unknown, i: number) => i !== index) }),
+      jumpTo: (index: number) => store.setState({ index }), clearUpcoming: noop, startRadio: noop, next: noop, prev: noop, toggleShuffle: noop, cycleRepeat: noop, setAutoRadio: noop };
     stop.push(mod.startPlaybackSync(store)); await until(() => mod.usePlaybackDevices.getState().connected);
     return { mod, store };
   }
@@ -67,6 +69,21 @@ test("browser sync coordinators preserve sole outputs across transfers and cross
     streams.get(secondId)!(); await until(() => !second.mod.usePlaybackDevices.getState().connected);
     browser.dispatchEvent(new Event("online")); await until(() => second.mod.usePlaybackDevices.getState().connected);
     const track = { id: "testtrack01", title: "Fixture", artist: "Fixture", duration: 180, thumb: "", art: "", kind: "song" };
+    const longQueue = Array.from({ length: 1020 }, (_, index) => ({ ...track, id: String(index).padStart(11, "0") }));
+    longQueue[508] = { ...longQueue[678]!, title: "Earlier occurrence" };
+    first.store.getState().playList(longQueue, 600);
+    await until(() => second.store.getState().queue.length === 500);
+    assert.equal(first.store.getState().queue.length, 1020, "claiming free output keeps the complete local collection");
+    assert.equal(first.store.getState().index, 600);
+    const window = second.mod.usePlaybackDevices.getState().view.snapshot.queueWindow!;
+    assert.equal(window.offset, 500);
+    await second.store.getState().jumpTo(179);
+    await until(() => first.store.getState().index === 679 && second.mod.usePlaybackDevices.getState().view.snapshot.queueWindow?.offset === 579);
+    await assert.rejects(sync.act(user, "session-b", secondId, { type: "command", action: "removeAt", args: [8], queueRevision: window.revision }), /queue changed/);
+    await second.store.getState().removeAt(99);
+    await until(() => first.store.getState().queue.length === 1019);
+    assert.equal(first.store.getState().queue[508].title, "Earlier occurrence", "a repeated track ID cannot redirect a mirror command to an earlier occurrence");
+    assert.ok(!first.store.getState().queue.slice(510).some((item: { id: string }) => item.id === longQueue[678]!.id));
     first.store.getState().playList([track]); await until(() => second.store.getState().queue.length === 1);
     assert.equal(first.mod.playbackCanOutput(), true); assert.equal(second.mod.playbackCanOutput(), false);
     first.store.setState({ shuffle: true, original: [{ ...track }] });

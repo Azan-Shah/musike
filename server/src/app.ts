@@ -338,14 +338,14 @@ export async function createApp(options: AccountOptions & { trustProxy?: string;
   });
 
   /** Restores a backup file exported by any Musike instance. Big libraries need more than the 1 MB default body. */
-  app.post("/api/library/import", { bodyLimit: 25 * 1024 * 1024 }, async (req) => {
-    const body = (req.body ?? {}) as { backup?: { format?: unknown; version?: unknown; library?: unknown }; mode?: unknown };
+  app.post("/api/library/import", { bodyLimit: library.backupBodyLimit }, async (req) => {
+    const body = (req.body ?? {}) as { backup?: { format?: unknown; version?: unknown; library?: unknown }; mode?: unknown; confirmSkipped?: unknown };
     const backup = body.backup;
     if (backup?.format !== "musike-backup") throw new HttpError(400, msg("notBackup"));
     if (typeof backup.version !== "number" || backup.version > 1) {
       throw new HttpError(400, msg("newerBackup"));
     }
-    return userLibrary(req).importLibrary(backup.library, body.mode === "replace" ? "replace" : "merge");
+    return userLibrary(req).importLibrary(backup.library, body.mode === "replace" ? "replace" : "merge", body.confirmSkipped === true);
   });
 
   app.put("/api/favorites/:id", async (req) => {
