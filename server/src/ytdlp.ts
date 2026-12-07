@@ -1,5 +1,5 @@
 import { playbackStage } from "./playbackDiagnostics.js";
-import { mkdir, rename, rm, stat, utimes } from "node:fs/promises";
+import { mkdir, rm, stat, utimes } from "node:fs/promises";
 import path from "node:path";
 import { ensureComponent } from "./bootstrap.js";
 import { config } from "./config.js";
@@ -7,7 +7,7 @@ import { DEFAULT_CLIENTS, directAudio, fetchRemoteClients } from "./directAudio.
 import { tools } from "./tools.js";
 import { msg } from "./i18n.js";
 import { HttpError } from "./types.js";
-import { trimCache, mutateCache } from "./cacheBudget.js";
+import { trimCache, publishCache, noteCacheHit } from "./cacheBudget.js";
 import { ProcessError, runProcess, stopProcesses } from "./process.js";
 import { QueueError, TaskQueue, waitForSignal } from "./taskQueue.js";
 
@@ -281,8 +281,7 @@ export function downloadHd(id: string): Promise<string> {
       ),
     )
     .then(async () => {
-      await mutateCache(() => rename(tmp, file));
-      pruneCache().catch(() => {});
+      if (!await publishCache(id, [{ from: tmp, to: file }])) throw new HttpError(503, msg("serverBusy"), "server_busy");
       return file;
     })
     .catch(async (err) => {
@@ -293,6 +292,7 @@ export function downloadHd(id: string): Promise<string> {
   const job = (async () => {
     try {
       await stat(file);
+      noteCacheHit(file);
       const now = new Date();
       await utimes(file, now, now).catch(() => {});
       return file;

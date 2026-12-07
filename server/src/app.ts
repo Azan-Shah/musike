@@ -28,6 +28,7 @@ import { Accounts, type AccountOptions } from "./accounts.js";
 import { trustedProxies } from "./proxy.js";
 import { AudioCache, type AudioSourceOptions } from "./audioCache.js";
 import { acquireFileLease } from "./cacheBudget.js";
+import { registerLibraryEvents } from "./libraryEvents.js";
 import { registerPlayback } from "./playbackRoutes.js";
 import { registerDiscord } from "./discordRoutes.js";
 import { registerYouTubeHistory } from "./youtubeHistoryRoutes.js";
@@ -121,7 +122,8 @@ export async function createApp(options: AccountOptions & { trustProxy?: string;
   try {
   accounts = await registerAccounts(app, { ...options, onAudit: (event) => {
     app.log.child({ component: "audit" }, { level: "info" }).info(event); options.onAudit?.(event);
-  } }, proxy);
+  } });
+  const closeLibraryEvents = accounts ? registerLibraryEvents(app, accounts) : undefined;
   const sync = registerPlayback(app, accounts);
   const discord = registerDiscord(app, accounts, sync, options.discord);
   const youtubeHistory = registerYouTubeHistory(app, accounts, options.youtubeHistory);
@@ -134,6 +136,7 @@ export async function createApp(options: AccountOptions & { trustProxy?: string;
   playlistImport = accounts ? new PlaylistImport(accounts) : null;
   registerPlaylistImport(app, playlistImport); await playlistImport?.recover();
   if (accounts) accounts.onRevoke = async (user, deleting) => {
+    closeLibraryEvents?.(user);
     await Promise.all([playlistImport?.cancelUser(user), google?.cancelUser(user)]);
     await jams?.revokeUser(user, deleting);
     youtubeHistory?.forget(user);
@@ -342,7 +345,7 @@ export async function createApp(options: AccountOptions & { trustProxy?: string;
     const body = (req.body ?? {}) as { backup?: { format?: unknown; version?: unknown; library?: unknown }; mode?: unknown; confirmSkipped?: unknown };
     const backup = body.backup;
     if (backup?.format !== "musike-backup") throw new HttpError(400, msg("notBackup"));
-    if (typeof backup.version !== "number" || backup.version > 1) {
+    if (backup.version !== library.backupVersion) {
       throw new HttpError(400, msg("newerBackup"));
     }
     return userLibrary(req).importLibrary(backup.library, body.mode === "replace" ? "replace" : "merge", body.confirmSkipped === true);
@@ -404,7 +407,9 @@ export async function createApp(options: AccountOptions & { trustProxy?: string;
       else res.header("cache-control", "no-cache");
     } });
     app.setNotFoundHandler((req, reply) => {
-      if (req.method === "GET" && !req.url.startsWith("/api/")) return reply.sendFile("index.html");
+      const pathname = req.url.split("?", 1)[0]!;
+      const asset = pathname.startsWith("/assets/") || /\.[a-z0-9]+$/i.test(pathname);
+      if (req.method === "GET" && !pathname.startsWith("/api/") && !asset) return reply.sendFile("index.html");
       reply.code(404).send({ error: tr(langOf(req), msg("routeNotFound")) });
     });
   }

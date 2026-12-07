@@ -1,3 +1,4 @@
+import { playbackStage } from "./playbackDiagnostics.js";
 import { Worker } from "node:worker_threads";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -166,17 +167,17 @@ export class Database {
         const value = statement[mode](...params);
         return mode === 'run' ? {changes: Number(value.changes), lastInsertRowid: Number(value.lastInsertRowid)} : value;
       };
-      parentPort.on('message',({id,operation,statements})=>{try{let result;
+      parentPort.on('message',({id,operation,statements})=>{const started=Date.now();try{let result;
         if(operation==='close'){db.close();parentPort.postMessage({id,result:true});parentPort.close();return;}
         if(operation==='backup'){db.prepare('VACUUM INTO ?').run(statements[0].params[0]);require('node:fs').chmodSync(statements[0].params[0],0o600);parentPort.postMessage({id,result:true});return;}
         if(operation==='batch'){db.exec('BEGIN IMMEDIATE');try{result=statements.map(execute);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}}
-        else result=execute(statements[0]);parentPort.postMessage({id,result});
+        else result=execute(statements[0]);parentPort.postMessage({id,result,started,took:Date.now()-started});
       }catch(e){parentPort.postMessage({id,error:'Database operation failed',detail:e.message});}});
       parentPort.postMessage({id:0,result:true});`;
     this.worker = new Worker(source, { eval: true, workerData: { file, schema, featureSchema, socialSchema, preferenceSchema, performanceSchema, normalizationOffSchema } });
-    this.worker.on("message", ({ id, result, error, detail }) => {
+    this.worker.on("message", ({ id, result, error, detail, started, took }) => {
       const job = this.pending.get(id); if (!job) return; this.pending.delete(id);
-      if (error) job.reject(new Error(error, { cause: detail })); else job.resolve(result);
+      if (error) job.reject(new Error(error, { cause: detail })); else job.resolve({ result, started, took });
     });
     const fail = () => { this.unavailable = true; for (const job of this.pending.values()) job.reject(new Error("Database worker unavailable")); this.pending.clear(); };
     this.worker.on("error", fail); this.worker.on("exit", fail);
@@ -190,7 +191,20 @@ export class Database {
   private request<T>(operation: string, statements: Statement[]): Promise<T> {
     if (this.unavailable || (this.ending && operation !== "close")) return Promise.reject(new Error("Database is closed"));
     const id = ++this.serial;
-    return new Promise((resolve, reject) => { this.pending.set(id, { resolve, reject }); this.worker.postMessage({ id, operation, statements }); });
+    const queuedAt = Date.now();
+    const depth = this.pending.size;
+    return new Promise<{ result: T; started?: number; took?: number }>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      try { this.worker.postMessage({ id, operation, statements }); }
+      catch (error) { this.pending.delete(id); reject(error); }
+    }).then(({ result, started, took }) => {
+      const waiting = (started ?? queuedAt) - queuedAt;
+      if (waiting >= 5 || (took ?? 0) >= 5) {
+        playbackStage("sqlite.queue", { operation, ms: waiting, items: depth });
+        playbackStage("sqlite.execute", { operation, ms: took });
+      }
+      return result;
+    });
   }
   get<T = Record<string, any>>(sql: string, params: Value[] = []) { return this.request<T | undefined>("query", [{ sql, params, mode: "get" }]); }
   all<T = Record<string, any>>(sql: string, params: Value[] = []) { return this.request<T[]>("query", [{ sql, params, mode: "all" }]); }

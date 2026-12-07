@@ -1,5 +1,16 @@
 # Musike Architecture
 
+## 7 December 2026 release
+
+Baseline is `musike-main (13).zip`, whose source entries match the December 2 release inventory. This release uses the existing single-owner process, auth-off shared JSON, SQLite tables, IndexedDB v2 stores and version-1 backup format.
+
+- `GET /api/library/updates` is an auth-on, same-origin SSE channel. It sends a revision and invalidated playlist IDs or a full refresh flag, plus a Favorites flag. The stream starts with full invalidation and coalesces updates on backpressure. A connection uses its original session and is rechecked before emitting changes or heartbeats. Library persistence publishes events after commit, including imports, restores and edits to shared playlists by approved editors. History-only changes stay within the existing History path.
+- The web Library independently loads the summary and cached collection details through the existing GET endpoints. Reads are single-flight by entry point and fenced by account, committed-write revision and invalidation generation. Local writes still run in order, and their optimistic effects are replayed over confirmed data. A successful backup write returns independently of refresh or retry.
+- Personal playlist and Favorites search filters the full loaded collection before paging. The search match retains the full playable collection as its playback context. With shuffle off, starting a match continues in playlist order. Queue page identity tracks playback context across edits and advances and changes for a newly started queue.
+- Playback durably saves candidates before replacing room state or broadcasting. Structural snapshots, grants, transfers and command acknowledgements use the existing wire contract. A full view advertising `positionUpdates` permits an epoch- and queue-revision-fenced position request; reconnect and older clients still use full views. The player owns one audio and one video element and shares explicit source-generation and retry lifecycles.
+- Public playlist import commits resolved items in batches of up to 20 or after two seconds of waiting. The `adding` row state records append intent before the library write. Successful appends and final item counters recover using the existing checkpoints and stable destination identifiers.
+- Cache discovery feeds a process-local inventory and runs outside the response lease lock. Audio holds byte reservations during download, and completed media and its metadata are checked at publication. HD can require transient merge workspace within the cache mount. Final admission honors the budget and active leases, and over-budget HD requests return 503. A zero MiB budget disables admission for new cached results.
+
 ## 2 December 2026 release
 
 Baseline is upload `musike-main (12).zip`. The supported platform and process model remain the Fastify/React web/PWA fork with one owner process, SQLite worker-backed private libraries and auth-off shared JSON. The sections below retain release history. The current package includes both the complete source and its paired PWA/server bundles.

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { describePlaylist, FAVORITES_PREVIEW_SIZE, summarizeLibrary, type LibrarySummary, type PlaylistSummary } from "../../../server/src/librarySummary.js";
+import { describePlaylist, FAVORITES_PREVIEW_SIZE, summarizeLibrary, type LibraryChanges, type LibrarySummary, type PlaylistSummary } from "../../../server/src/librarySummary.js";
 import type { Messages } from "../i18n/en";
 import type { ImportResult, MusikeApi } from "../lib/apiTypes";
 import { OptimisticQueue } from "../lib/optimisticQueue";
@@ -19,6 +19,8 @@ interface LibraryData {
 interface LibraryState extends LibraryData {
   status: "idle" | "loading" | "ready" | "error";
   load: () => Promise<void>;
+  refresh: (change: LibraryChanges) => Promise<void>;
+  refreshFailed: boolean;
   loadFavorites: () => Promise<Track[]>;
   loadPlaylist: (id: string) => Promise<Playlist>;
   reset: (offline?: Library) => void;
@@ -29,7 +31,7 @@ interface LibraryState extends LibraryData {
   createPlaylist: (name: string, tracks?: Track[]) => Promise<Playlist | null>;
   renamePlaylist: (id: string, name: string) => Promise<void>;
   deleteTrack: (id: string) => Promise<void>;
-  deletePlaylist: (id: string) => Promise<void>;
+  deletePlaylist: (id: string) => Promise<boolean>;
   addToPlaylist: (id: string, t: Track | Track[]) => Promise<void>;
   removeFromPlaylist: (id: string, trackId: string) => Promise<void>;
   importLibrary: (backup: unknown, mode: "merge" | "replace", confirmSkipped?: boolean) => Promise<ImportResult>;
@@ -81,12 +83,15 @@ export function createLibraryStore(api: MusikeApi, messages: () => Messages, toa
     let writes = queue(empty, scope.signal);
     let loading: Promise<void> | null = null;
     let loadingFavorites: Promise<Track[]> | null = null;
+    let invalidation = 0;
     const loadingPlaylists = new Map<string, Promise<Playlist>>();
 
     function run<R>(apply: (data: LibraryData) => LibraryData, request: (signal: AbortSignal) => Promise<R>,
       commit: (data: LibraryData, result: R) => LibraryData) {
       const signal = scope.signal;
+      const startup = get().status === "loading" ? loading : null;
       return writes.run(apply, async () => {
+        if (startup) await startup;
         signal.throwIfAborted();
         try {
           const result = await request(signal);
@@ -98,15 +103,32 @@ export function createLibraryStore(api: MusikeApi, messages: () => Messages, toa
         }
       }, commit);
     }
+    async function read<R>(request: (signal: AbortSignal) => Promise<R>, commit: (data: LibraryData, result: R) => LibraryData) {
+      const signal = scope.signal;
+      const queue = writes;
+      for (;;) {
+        signal.throwIfAborted();
+        const revision = queue.revision;
+        const generation = invalidation;
+        const data = await request(signal);
+        signal.throwIfAborted();
+        if (generation !== invalidation || revision !== queue.revision) continue;
+        queue.rebase(state => commit(state, data));
+        return data;
+      }
+    }
+
     const report = (error: unknown) => { if ((error as Error).name !== "AbortError") toast((error as Error).message, "error"); };
     const durable = (data: LibraryData) => ({ ...data, snapshotRevision: data.snapshotRevision + 1 });
 
     return {
       ...empty,
       status: "idle",
+      refreshFailed: false,
       reset: (offline) => {
         scope.abort();
         scope = new AbortController();
+        invalidation = 0;
         loading = null;
         loadingFavorites = null;
         loadingPlaylists.clear();
@@ -116,25 +138,58 @@ export function createLibraryStore(api: MusikeApi, messages: () => Messages, toa
           details: new Map(offline.playlists.map(playlist => [playlist.id, playlist])),
         } : empty;
         writes = queue(data, scope.signal);
-        set({ ...data, status: offline ? "ready" : "idle" });
+        set({ ...data, refreshFailed: false, status: offline ? "ready" : "idle" });
       },
       load: () => {
         if (loading) return loading;
         const signal = scope.signal;
         if (get().status !== "ready") set({ status: "loading" });
-        const request = run(identity, signal => api.librarySummary(signal), fromSummary).then(
-          () => { if (!signal.aborted) set({ status: "ready" }); },
-          () => { if (!signal.aborted && get().status !== "ready") set({ status: "error" }); },
+        const request = read(signal => api.librarySummary(signal), fromSummary).then(
+          () => { if (!signal.aborted) set({ status: "ready", refreshFailed: false }); },
+          () => { if (!signal.aborted) set(get().status === "ready" ? { refreshFailed: true } : { status: "error" }); },
         ).finally(() => { if (loading === request) loading = null; });
         loading = request;
         return request;
+      },
+      refresh: async (change) => {
+        const signal = scope.signal;
+        ++invalidation;
+        try {
+          await read(async signal => {
+            const current = get();
+            const wanted = [...current.details.keys()].filter(id => change.all || change.playlists.includes(id));
+            const summary = await api.librarySummary(signal);
+            const available = new Set(summary.playlists.map(playlist => playlist.id));
+            const [favorites, playlists] = await Promise.all([
+              current.favoritesComplete && (change.all || change.favorites) ? api.libraryFavorites(signal) : undefined,
+              Promise.all(wanted.filter(id => available.has(id)).map(id => api.playlist(id, signal))),
+            ]);
+            return { summary, available, favorites, playlists, wanted };
+          }, (data, result) => {
+            const { summary, available, favorites, playlists, wanted } = result;
+            const details = new Map([...data.details].filter(([id]) => available.has(id) && !wanted.includes(id)));
+            let next: LibraryData = { ...fromSummary(data, summary), details };
+            // Keep complete favorites when the server reports only a playlist change.
+            const sameFavorites = !change.all && !change.favorites && data.favoritesComplete &&
+              data.favoriteIds.size === summary.favorites.ids.length && data.favorites.every((track, i) => track.id === summary.favorites.ids[i]);
+            if (favorites || sameFavorites) next = { ...next, favoritesComplete: true, favorites: favorites?.favorites ?? data.favorites };
+            if (favorites) next.favoriteIds = new Set(favorites.favorites.map(track => track.id));
+            for (const playlist of playlists) next = cachePlaylist(next, playlist);
+            return next;
+          });
+          if (!signal.aborted) set({ status: "ready", refreshFailed: false });
+        } catch (error) {
+          if (signal.aborted) return;
+          set({ refreshFailed: true });
+          throw error;
+        }
       },
       loadFavorites: () => {
         if (loadingFavorites) return loadingFavorites;
         const state = get();
         if (state.favoritesComplete && !loading) return Promise.resolve(state.favorites);
         const signal = scope.signal;
-        const request = run(identity, signal => api.libraryFavorites(signal), (data, result) =>
+        const request = read(signal => api.libraryFavorites(signal), (data, result) =>
           favoriteList({ ...data, favoritesComplete: true }, result.favorites))
           .then(() => { signal.throwIfAborted(); return get().favorites; })
           .finally(() => { if (loadingFavorites === request) loadingFavorites = null; });
@@ -147,7 +202,7 @@ export function createLibraryStore(api: MusikeApi, messages: () => Messages, toa
         const cached = get().details.get(id);
         if (cached && !loading) return Promise.resolve(cached);
         const signal = scope.signal;
-        const request = run(identity, signal => api.playlist(id, signal),
+        const request = read(signal => api.playlist(id, signal),
           (data, playlist) => cachePlaylist(replacePlaylist(data, playlist), playlist))
           .then(playlist => { signal.throwIfAborted(); return get().details.get(id) ?? playlist; })
           .finally(() => { if (loadingPlaylists.get(id) === request) loadingPlaylists.delete(id); });
@@ -189,7 +244,7 @@ export function createLibraryStore(api: MusikeApi, messages: () => Messages, toa
       createPlaylist: async (name, tracks = []) => {
         try {
           const p = await run(identity, signal => api.createPlaylist(name, tracks, signal),
-            (data, p) => durable(cachePlaylist({ ...data, playlists: [describePlaylist(p), ...data.playlists] }, p)));
+            (data, p) => durable(cachePlaylist({ ...data, playlists: [describePlaylist(p), ...data.playlists.filter(playlist => playlist.id !== p.id)] }, p)));
           toast(messages().toasts.playlistCreated(p.name));
           return p;
         } catch (error) { report(error); return null; }
@@ -223,7 +278,8 @@ export function createLibraryStore(api: MusikeApi, messages: () => Messages, toa
         try {
           await run(remove, signal => api.deletePlaylist(id, signal), (data) => durable(remove(data)));
           toast(messages().toasts.playlistDeleted);
-        } catch (error) { report(error); }
+          return true;
+        } catch (error) { report(error); return false; }
       },
       addToPlaylist: async (id, tracks) => {
         try {
@@ -246,13 +302,10 @@ export function createLibraryStore(api: MusikeApi, messages: () => Messages, toa
       },
       importLibrary: (backup, mode, confirmSkipped) => {
         const signal = scope.signal;
-        return run(identity, async signal => {
-          const result = await api.importLibrary(backup, mode, signal, confirmSkipped);
+        return run(identity, signal => api.importLibrary(backup, mode, signal, confirmSkipped),
+          data => durable(data)).then(result => {
           signal.throwIfAborted();
-          return { result, summary: await api.librarySummary(signal) };
-        }, (data, result) => fromSummary(data, result.summary)).then(({ result }) => {
-          signal.throwIfAborted();
-          set({ status: "ready" });
+          void get().refresh({ all: true, playlists: [], favorites: true }).catch(() => {});
           return result;
         });
       },

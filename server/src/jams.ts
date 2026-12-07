@@ -56,7 +56,8 @@ export class Jams {
       const db = this.accounts.db;
       if (await db.get("SELECT room_id FROM jam_members WHERE user_id=?", [user])) throw fail(409, "Leave your current jam first");
       if ((await db.get("SELECT count(*) AS n FROM jam_rooms"))!.n >= 128) throw fail(503, "Jam capacity reached");
-      const id = randomUUID(); const state = paused();
+      const id = randomUUID();
+      const state = { ...paused(), queueWindow: { offset: 0, revision: randomUUID(), context: id } };
       await db.batch([{ sql: "INSERT INTO jam_rooms(id,owner_id,host_id,json,version,updated_at) VALUES(?,?,?,?,1,?)", params: [id, user, user, JSON.stringify(state), this.accounts.now()] },
         { sql: "INSERT INTO jam_members VALUES(?,?,?)", params: [id, user, this.accounts.now()] }]);
       await this.sync.applyJam(user, state); return this.view(user, id);
@@ -145,6 +146,11 @@ export class Jams {
         if (s.shuffle) { const current = s.queue[s.index]?.id; const byId = new Map(s.queue.map(t => [t.id, t])); s.queue = [...(s.original ?? []).map(t => byId.get(t.id)).filter(t => !!t), ...s.queue.filter(t => !s.original?.some(o => o.id === t.id))]; s.original = null; s.shuffle = false; s.index = Math.max(0, s.queue.findIndex(t => t.id === current)); }
         else { s.original = s.queue.slice(); const current = s.queue[s.index]; const rest = s.queue.filter((_, i) => i !== s.index); for (let i = rest.length - 1; i > 0; i--) { const j = randomBytes(4).readUInt32BE() % (i + 1); [rest[i], rest[j]] = [rest[j]!, rest[i]!]; } s.queue = current ? [current, ...rest] : rest; s.shuffle = true; s.index = 0; }
       } else if (action === "setAutoRadio") s.autoRadio = args[0] as boolean;
+      if (["playList", "playTrack", "startRadio"].includes(action)) {
+        s.queueWindow = { offset: 0, revision: randomUUID(), context: randomUUID() };
+      } else if (["addToQueue", "playNext", "removeAt", "clearUpcoming", "toggleShuffle"].includes(action)) {
+        s.queueWindow = { offset: s.queueWindow?.offset ?? 0, revision: randomUUID(), context: s.queueWindow?.context ?? id };
+      }
       await this.publish(id, cleanSnapshot(s));
     }); return this.view(user, id);
   }

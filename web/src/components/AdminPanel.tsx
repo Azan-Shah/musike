@@ -1,3 +1,4 @@
+import { useVisiblePoll } from "../hooks/useVisiblePoll";
 import { Modal } from "./Modal";
 import { useSession } from "../stores/session";
 import { useEffect, useState } from "react";
@@ -18,17 +19,33 @@ export default function AdminPanel() {
   const [userOffset, setUserOffset] = useState(0); const [clientOffset, setClientOffset] = useState(0);
   const [users, setUsers] = useState<User[]>([]); const [ops, setOps] = useState<Ops | null>(null);
   const [invite, setInvite] = useState(""); const [phone, setPhone] = useState(""); const [error, setError] = useState("");
-  const load = async () => {
-    try { const [settings, users, ops] = await Promise.all([accountRequest<Settings>("/api/admin/settings"),
-      accountRequest<{ users: User[] }>(`/api/admin/users?offset=${userOffset}`), accountRequest<Ops>(`/api/admin/ops?offset=${clientOffset}`)]);
-      setSettings(settings); setArgs(JSON.stringify(settings.media.ytdlpArgs)); setUsers(users.users); setOps(ops);
-    } catch (e) { setError((e as Error).message); }
-  };
-  useEffect(() => { void load(); }, []);
-  useEffect(() => { const timer = setInterval(() => void accountRequest<Ops>(`/api/admin/ops?offset=${clientOffset}`).then(setOps).catch(() => {}), 5000); return () => clearInterval(timer); }, [clientOffset]);
-  useEffect(() => { void accountRequest<{ users: User[] }>(`/api/admin/users?offset=${userOffset}`).then(r => setUsers(r.users)).catch(e => setError(e.message)); }, [userOffset]);
+  const [usersRevision, refreshUsers] = useState(0);
+  useEffect(() => {
+    if (!self) return;
+    const request = new AbortController();
+    void accountRequest<Settings>("/api/admin/settings", undefined, undefined, request.signal).then(settings => {
+      if (request.signal.aborted) return;
+      setSettings(settings);
+      setArgs(JSON.stringify(settings.media.ytdlpArgs));
+    }).catch(error => { if (!request.signal.aborted) setError(error.message); });
+    return () => request.abort();
+  }, [self]);
+  useEffect(() => {
+    if (!self) return;
+    const request = new AbortController();
+    void accountRequest<{ users: User[] }>(`/api/admin/users?offset=${userOffset}`, undefined, undefined, request.signal).then(result => {
+      if (!request.signal.aborted) setUsers(result.users);
+    }).catch(error => { if (!request.signal.aborted) setError(error.message); });
+    return () => request.abort();
+  }, [self, userOffset, usersRevision]);
+  useVisiblePoll(self ? `${self}:${clientOffset}:${usersRevision}` : undefined, 5000, async signal => {
+    const result = await accountRequest<Ops>(`/api/admin/ops?offset=${clientOffset}`, undefined, undefined, signal);
+    if (!signal.aborted) setOps(result);
+    return true;
+  });
   const patchUser = async (id: string, body: unknown) => {
-    try { await accountRequest(`/api/admin/users/${id}`, body, "PATCH"); await load(); } catch (e) { setError((e as Error).message); }
+    try { await accountRequest(`/api/admin/users/${id}`, body, "PATCH"); refreshUsers(revision => revision + 1); }
+    catch (error) { setError((error as Error).message); }
   };
   if (!settings) return <p className="text-sm text-fg-2">{error || t.common.loading}</p>;
   const media = settings.media;
@@ -36,7 +53,7 @@ export default function AdminPanel() {
   return <div className="flex flex-col gap-5 border-t border-line pt-4">
     <h3 className="text-base font-semibold">{f.admin}</h3>{error && <p role="alert" className="text-sm text-danger">{error}</p>}
     <section className="flex flex-col gap-3"><h4 className="font-medium">{f.server}</h4>
-      {number(f.cacheBudget, media.cacheMb, (n) => setSettings({ ...settings, media: { ...media, cacheMb: n } }), 1, 102400)}
+      {number(f.cacheBudget, media.cacheMb, (n) => setSettings({ ...settings, media: { ...media, cacheMb: n } }), 0, 102400)}
       {number(f.lookahead, media.lookahead, (n) => setSettings({ ...settings, media: { ...media, lookahead: n } }), 0, 10)}
       <label className="flex flex-col gap-2 text-sm">{f.audioQuality}<select className={input} value={media.audioQuality} onChange={(e) => setSettings({ ...settings, media: { ...media, audioQuality: e.target.value } })}><option value="standard">{f.standard}</option><option value="high">{f.high}</option></select></label>
       <label className="flex flex-col gap-2 text-sm">{f.videoQuality}<select className={input} value={media.videoQuality} onChange={(e) => setSettings({ ...settings, media: { ...media, videoQuality: e.target.value } })}><option value="sd">{f.sd}</option><option value="hd">{f.hd}</option></select></label>
@@ -69,10 +86,10 @@ export default function AdminPanel() {
       <h5 className="text-sm font-medium">{c.livePlayback}</h5><ul className="flex flex-col gap-2 text-sm">{ops.playback?.map(p => <li key={p.userId} className="rounded-xl bg-surface-1 p-3"><span>{users.find(u => u.id === p.userId)?.name || p.userId}</span><p className="text-fg-2">{p.track ? `${p.track.title} — ${p.track.artist}` : c.nothingPlaying} · {p.status || "—"} · {c.device}: {p.device || "—"}</p></li>)}</ul>
       <h5 className="text-sm font-medium">{f.errors}</h5><ul className="scroll-area max-h-48 overflow-auto text-xs text-fg-2">{ops.errors.map((event, i) => <li key={i}>{new Date(event.at).toLocaleTimeString()} · {event.action} · {event.ip}</li>)}</ul>
     </section>}
-    {editingPhone && <Modal open title={c.phoneEdit} onClose={() => { if (!busy) setEditingPhone(null); }}><form className="flex flex-col gap-3 p-4" onSubmit={async e => { e.preventDefault(); setBusy(true); setError(""); try { await accountRequest(`/api/admin/users/${editingPhone.id}`, { phone: nextPhone }, "PATCH"); setEditingPhone(null); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }}>
+    {editingPhone && <Modal open title={c.phoneEdit} onClose={() => { if (!busy) setEditingPhone(null); }}><form className="flex flex-col gap-3 p-4" onSubmit={async e => { e.preventDefault(); setBusy(true); setError(""); try { await accountRequest(`/api/admin/users/${editingPhone.id}`, { phone: nextPhone }, "PATCH"); setEditingPhone(null); refreshUsers(revision => revision + 1); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }}>
       <p className="text-sm text-fg-2">{c.phoneEditHelp}</p><label className="flex flex-col gap-2 text-sm">{f.phone}<input type="tel" className={input} value={nextPhone} onChange={e => setNextPhone(e.target.value)} required /></label>{error && <p role="alert" className="text-sm text-danger">{error}</p>}<button type="submit" className="button-secondary" disabled={busy}>{f.save}</button>
     </form></Modal>}
-    {deleting && <Modal open title={c.deleteUser} onClose={() => { if (!busy) setDeleting(null); }}><form className="flex flex-col gap-3 p-4" onSubmit={async e => { e.preventDefault(); setBusy(true); setError(""); try { await accountRequest(`/api/admin/users/${deleting.id}`, { confirmation }, "DELETE"); setDeleting(null); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }}>
+    {deleting && <Modal open title={c.deleteUser} onClose={() => { if (!busy) setDeleting(null); }}><form className="flex flex-col gap-3 p-4" onSubmit={async e => { e.preventDefault(); setBusy(true); setError(""); try { await accountRequest(`/api/admin/users/${deleting.id}`, { confirmation }, "DELETE"); setDeleting(null); refreshUsers(revision => revision + 1); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }}>
       <p className="text-sm text-fg-2">{c.deleteHelp}</p><code className="break-all text-sm">{deleting.id}</code><label className="flex flex-col gap-2 text-sm">{c.confirmDelete}<input className={input} value={confirmation} onChange={e => setConfirmation(e.target.value)} autoComplete="off" /></label>{error && <p role="alert" className="text-sm text-danger">{error}</p>}<button type="submit" className="button-secondary" disabled={busy || confirmation !== deleting.id}>{c.confirmDelete}</button>
     </form></Modal>}
   </div>;

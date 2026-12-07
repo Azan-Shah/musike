@@ -14,7 +14,6 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [cooldown, setCooldown] = useState(0); const [busy, setBusy] = useState(false); const [error, setError] = useState("");
   useEffect(() => {
     let alive = true;
-    if (import.meta.env.MODE === "native") { setReady(true); return; }
     const pendingLogout = localStorage.getItem("musike:logout-pending");
     const prepare = pendingLogout ? accountRequest("/api/auth/logout", {}).then(() => localStorage.removeItem("musike:logout-pending")) : Promise.resolve();
     prepare.then(() => accountRequest<SessionInfo>("/api/auth/me")).then((data) => { if (alive) { if (data.enabled && data.user) sessionStorage.setItem("musike:user", data.user.id); else { sessionStorage.removeItem("musike:user"); forgetOfflineAccount(); } useSession.setState({ ...data, offline: false }); if (data.user) void rememberOfflineAccount(data.user.id, data.user.name, data.preferences?.normalization); setReady(true); } },

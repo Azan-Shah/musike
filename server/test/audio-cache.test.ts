@@ -185,3 +185,24 @@ test("publication, response lease acquisition and eviction share one lock", asyn
     release(); await trimCache(); await assert.rejects(readFile(file), { code: "ENOENT" });
   } finally { finish(); await publishing; release?.(); Object.assign(config, previous); await rm(dir, { recursive: true, force: true }); }
 });
+
+test("concurrent unknown-length streams obey the shared admission budget", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "musike-chunk-budget-"));
+  const previous = { cacheDir: config.cacheDir, cacheMaxBytes: config.cacheMaxBytes };
+  config.cacheDir = dir;
+  config.cacheMaxBytes = 180;
+  needWindow("chunk-fixture", [id(1), id(2)]);
+  const cache = new AudioCache(async () => [format], (async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(25));
+      controller.enqueue(new Uint8Array(55));
+      controller.close();
+    },
+  }))) as typeof fetch);
+  try {
+    const results = await Promise.allSettled([1, 2].map(i => cache.ensure(id(i), new AbortController().signal)));
+    assert.ok(results.some(result => result.status === "fulfilled"));
+    assert.ok(results.every(result => result.status === "fulfilled" || result.reason instanceof BudgetFull));
+    assert.ok((await cacheUsage()).bytes <= config.cacheMaxBytes);
+  } finally { releaseWindow("chunk-fixture"); await cache.close(); Object.assign(config, previous); await rm(dir, { recursive: true, force: true }); }
+});

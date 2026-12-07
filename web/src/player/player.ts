@@ -1,3 +1,4 @@
+import { PlaybackRecovery, PlaybackSource } from "./playbackLifecycle";
 import { mediaMetadata, mediaPlaybackState, registerMediaActions } from "../lib/mediaSession";
 import { cacheRecentAudio, offlineAudioBlob, retainPreloadedAudio, touchDownloadedAudio } from "../lib/offlineDownloads";
 import { useSession } from "../stores/session";
@@ -31,6 +32,7 @@ type Quality = "sd" | "hd";
 
 export interface PlayerState {
   queue: Track[];
+  queueContext: string;
   /** Queue order before shuffle was turned on, restored when it is turned off. */
   original: Track[] | null;
   index: number;
@@ -83,23 +85,17 @@ export interface PlayerState {
 // Media elements live outside React so playback survives any re-render or route change.
 // The website and installed PWA share this browser audio element.
 const audio = createAudio();
+const source = new PlaybackSource();
+const recovery = new PlaybackRecovery();
 let resumeWanted = false;
-let unlockPending = false;
-let recoveryPaused = false;
-let lastFailure: FailureKind | undefined;
-let recoveryCount = 0;
-let unlockRecoveryUsed = false;
 const completePreload = new PlaybackWindow(fetch, 16 * 1024 * 1024, (id, blob) => {
   const track = usePlayer.getState().queue.find(t => t.id === id);
   if (track) void retainPreloadedAudio(track, blob);
 }, offlineAudioBlob);
 const normalization = new AudioNormalization();
 let automaticTrack = false;
-let hiddenPlayBlocked = false;
 let resumeBlockedHandoff: () => void;
 let endedToken = -1;
-let activeBlob: string | null = null;
-let recoveryId = "";
 
 export const videoEl = document.createElement("video");
 videoEl.playsInline = true;
@@ -109,17 +105,11 @@ videoEl.className = "block h-full w-full object-contain bg-black";
 
 const mediaFor = (k: Kind): HTMLMediaElement => (k === "video" ? videoEl : audio);
 
-let loaded: { id: string; kind: Kind; quality: Quality } | null = null;
-let pendingSeek = 0;
-let token = 0;
 let recordedToken = -1;
 let sessionLost = false;
 let lookahead = 3;
 let qualityChanged = false;
-let loadingAt = Date.now();
 let onLoadingDeadline = () => {};
-let retryTimer: ReturnType<typeof setTimeout> | null = null;
-const cancelRetry = () => { if (retryTimer) clearTimeout(retryTimer); retryTimer = null; };
 function mediaFields(media: HTMLMediaElement) {
   let buffered = 0;
   for (let n = 0; n < media.buffered.length; n++) {
@@ -180,12 +170,12 @@ export const usePlayer = create<PlayerState>((set, get) => {
     kind === "video" && track.kind !== "video" ? clipFor.get(track.id)! : track.id;
   const noteFor = (track: Track) =>
     get().preferVideo && track.kind === "song" && clipFor.get(track.id) === null ? ("noClip" as const) : null;
-  const activeMedia = (): HTMLMediaElement | null => (loaded ? mediaFor(loaded.kind) : null);
+  const activeMedia = (): HTMLMediaElement | null => (source.loaded ? mediaFor(source.loaded.kind) : null);
 
   function play(media: HTMLMediaElement, fallback?: () => void) {
-    const mine = token;
+    const mine = source.generation;
     const wasHidden = document.visibilityState === "hidden";
-    const current = () => mine === token && !sessionLost && playbackCanOutput() && activeMedia() === media;
+    const current = () => mine === source.generation && !sessionLost && playbackCanOutput() && activeMedia() === media;
     normalization.start(media, current);
     media.play().then(() => { if (current() && !media.paused) normalization.playing(media); }).catch((err: DOMException) => {
       if (!current() || err.name === "AbortError") return;
@@ -193,7 +183,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (fallback) { fallback(); return; }
       if (automaticTrack && resumeWanted && wasHidden) {
         // A platform policy can block a hidden handoff. Retain intent for one foreground attempt.
-        hiddenPlayBlocked = true;
+        recovery.hiddenBlocked = true;
         recordPlayback("player.hidden_play_blocked", mediaFields(media));
         if (document.visibilityState !== "hidden") resumeBlockedHandoff();
         return;
@@ -205,26 +195,23 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   function load(index: number, opts: { autoplay?: boolean; startAt?: number; disablePreload?: boolean; automatic?: boolean; body?: Blob } = {}) {
     if (sessionLost || !playbackCanOutput()) return;
-    cancelRetry();
+    recovery.cancelRetry();
     manualRadio?.abort();
     const s = get();
     const track = s.queue[index];
     if (!track) return;
-    if (recoveryId !== track.id) { recoveryId = track.id; recoveryCount = 0; unlockRecoveryUsed = false; }
+    recovery.begin(track.id, !!opts.disablePreload);
     resumeWanted = opts.autoplay !== false;
-    hiddenPlayBlocked = false;
-    if (!opts.disablePreload) unlockPending = false;
-    recoveryPaused = false;
     const offline = !!useSession.getState().offline;
     automaticTrack = !!opts.automatic;
-    const complete = !opts.disablePreload && (!s.preferVideo || offline) ? completePreload.take(track.id) : null;
+    const complete = !opts.body && !opts.disablePreload && (!s.preferVideo || offline) ? completePreload.take(track.id) : null;
     completePreload.retain(upcomingTracks(s.queue, index, Math.min(3, lookahead), s.repeat).map(t => t.id));
     const trace = complete?.trace;
     beginPlaybackTrace(trace); recordPlayback("player.load", { videoId: track.id });
 
     // Video mode on a song: find its music video first, then load whichever fits.
     if (!opts.body && !offline && needsClipLookup(track, s.preferVideo)) {
-      const mine = ++token;
+      const mine = source.advance();
       set({
         index,
         status: "loading",
@@ -237,7 +224,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const previous = activeMedia();
       if (previous) { normalization.cancel(previous); previous.pause(); }
       setMetadata(track);
-      void lookupClip(track).then(() => mine === token && load(index, opts));
+      void lookupClip(track).then(() => mine === source.generation && load(index, opts));
       return;
     }
 
@@ -251,9 +238,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
       other.load();
     }
 
-    token++; loadingAt = Date.now();
-    loaded = { id: track.id, kind, quality: s.quality };
-    pendingSeek = opts.startAt ?? 0;
+    source.advance(); source.loadingAt = Date.now();
+    source.loaded = { id: track.id, kind, quality: s.quality };
+    source.pendingSeek = opts.startAt ?? 0;
     const autoplay = opts.autoplay !== false;
     set({
       index,
@@ -262,7 +249,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       // Video may need a server-side download first (HD, or videos without a combined SD stream).
       statusText: kind === "video" ? (s.quality === "hd" ? "preparingHd" : "loadingVideo") : null,
       videoNote: noteFor(track),
-      position: pendingSeek,
+      position: source.pendingSeek,
       duration: track.duration,
       buffered: 0,
     });
@@ -274,17 +261,20 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (autoplay) play(media);
     };
     // The same-origin proxy URL is synchronous; resolution stays on the server.
-    if (activeBlob) { URL.revokeObjectURL(activeBlob); activeBlob = null; }
+    source.replaceBlob();
     if (opts.body && kind === "audio") {
-      activeBlob = URL.createObjectURL(opts.body); start(activeBlob, opts.body);
+      const url = URL.createObjectURL(opts.body);
+      source.replaceBlob(url);
+      start(url, opts.body);
       recordPlayback("player.downloaded_fallback", { videoId: track.id }); setMetadata(track); return;
     }
     if (complete && kind === "audio") {
-      activeBlob = complete.url; start(complete.url, complete.blob);
+      source.replaceBlob(complete.url);
+      start(complete.url, complete.blob);
       recordPlayback("player.complete_handoff", { videoId: track.id, traceId: complete.trace });
       setMetadata(track); return;
     }
-    const mine = token;
+    const mine = source.generation;
     const network = () => {
       if (offline) { resumeWanted = false; set({ status: "paused", statusText: { error: getT().offline.unavailable } }); return; }
       start(streamSource(mediaIdFor(track, kind), kind, s.quality));
@@ -295,10 +285,11 @@ export const usePlayer = create<PlayerState>((set, get) => {
       normalization.cancel(media);
       media.pause();
       void offlineAudioBlob(track.id).then(body => {
-        if (mine !== token || !playbackCanOutput()) return;
+        if (mine !== source.generation || !playbackCanOutput()) return;
         if (body) {
-          activeBlob = URL.createObjectURL(body);
-          start(activeBlob, body);
+          const url = URL.createObjectURL(body);
+          source.replaceBlob(url);
+          start(url, body);
           void touchDownloadedAudio(track.id);
         } else network();
       });
@@ -341,10 +332,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
   }
 
   async function continueWithRadio() {
-    const index = get().index; const mine = token; recordPlayback("player.advance_radio");
+    const index = get().index; const mine = source.generation; recordPlayback("player.advance_radio");
     set({ status: "loading", statusText: "fetchingRadio" });
     await primeRadio(true);
-    if (mine !== token || sessionLost) return;
+    if (mine !== source.generation || sessionLost) return;
     if (get().queue[index + 1]) { load(index + 1); return; }
     if (radioFailure) { const error = radioFailure as ApiError; report(error.message || getT().features.radioRetry, error.code, error.failure); }
     else set({ status: "paused", statusText: null, position: 0 });
@@ -400,8 +391,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
   function onStarted() {
     const s = get();
     const track = s.queue[s.index];
-    if (!track || recordedToken === token) return;
-    recordedToken = token; lastFailure = undefined;
+    if (!track || recordedToken === source.generation) return;
+    recordedToken = source.generation; recovery.failure = undefined;
     recordPlayback("player.playing", { videoId: track.id });
     if (!useSession.getState().offline) { useLibrary.getState().recordPlay(track); if (s.mediaKind === "audio") cacheRecentAudio(track); }
     else void touchDownloadedAudio(track.id);
@@ -410,16 +401,16 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   function onEnded() {
     const media = activeMedia();
-    if (!media?.ended || endedToken === token || !resumeWanted) return;
+    if (!media?.ended || endedToken === source.generation || !resumeWanted) return;
     recordPlayback("player.ended_observed", mediaFields(media));
     if (!playbackCanOutput()) { recordPlayback("player.advance_blocked", { reason: "output" }); return; }
-    endedToken = token;
+    endedToken = source.generation;
     recordPlayback("player.ended");
     const s = get();
     if (s.repeat === "one") {
       const media = activeMedia();
       if (media) {
-        resumeWanted = true; pendingSeek = 0;
+        resumeWanted = true; source.pendingSeek = 0;
         set({ position: 0, status: "loading", statusText: null });
         media.currentTime = 0;
         play(media);
@@ -435,7 +426,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   /** Shows why a track can't play, then moves on (unless every track would fail the same way). */
   function report(message: string, code?: ErrorCode, failure?: FailureKind) {
-    const mine = token; lastFailure = failure; recordPlayback("player.error", { reason: failure ?? code ?? "media" });
+    const mine = source.generation; recovery.failure = failure; recordPlayback("player.error", { reason: failure ?? code ?? "media" });
     set({ status: "error", statusText: { error: message } });
     const track = get().queue[get().index];
     // Tool problems hit every track: offer the fix instead of skipping through the whole queue.
@@ -449,9 +440,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
         { label: t.features.downloadDiagnostics, run: () => void saveFile("musike-playback-diagnostics.json", JSON.stringify(playbackEvents(), null, 2)) },
     );
     // Unlock can arrive while the asynchronous error probe is still pending.
-    if (unlockPending && resumeWanted && recoverableFailure(failure)) queueMicrotask(restorePlayback);
+    if (recovery.unlockPending && resumeWanted && recoverableFailure(failure)) queueMicrotask(restorePlayback);
     if (!failure && code !== "tool_missing" && get().index < get().queue.length - 1) {
-      setTimeout(() => mine === token && get().next(), 2500);
+      setTimeout(() => mine === source.generation && get().next(), 2500);
     }
   }
 
@@ -459,7 +450,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   async function downloadedFallback(mine: number) {
     const state = get(); const queue = state.queue;
-    const valid = () => mine === token && !sessionLost && resumeWanted && playbackCanOutput() && !playbackInJam() && get().queue === queue;
+    const valid = () => mine === source.generation && !sessionLost && resumeWanted && playbackCanOutput() && !playbackInJam() && get().queue === queue;
     const result = await nextDownloaded(queue, state.index, state.repeat === "all", async id => {
       const prepared = completePreload.take(id);
       if (prepared) { URL.revokeObjectURL(prepared.url); return prepared.blob; }
@@ -469,47 +460,45 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (result) { toast(getT().offline.skippingDownloaded); load(result.index, { automatic: true, body: result.blob }); }
     else {
       // Keep a recoverable error distinct from a deliberate pause so unlock/online can retry.
-      recoveryPaused = true;
+      recovery.paused = true;
       set({ status: "paused", statusText: { error: getT().offline.noNextDownloaded } }); activeMedia()?.pause();
-      if (unlockPending) queueMicrotask(restorePlayback);
+      if (recovery.unlockPending) queueMicrotask(restorePlayback);
     }
   }
   function onError(media: HTMLMediaElement, stalled = false) {
     if (useSession.getState().offline) {
-      if (automaticTrack && !playbackInJam()) { void downloadedFallback(token); return; }
+      if (automaticTrack && !playbackInJam()) { void downloadedFallback(source.generation); return; }
       resumeWanted = false; set({ status: "paused", statusText: { error: getT().offline.unavailable } }); return;
     }
-    const mine = token;
+    const mine = source.generation;
     if (probingToken === mine) return;
     const url = media.currentSrc || media.src;
     recordPlayback(stalled ? "media.stalled" : "media.error", mediaFields(media));
     probingToken = mine;
     set({ status: "loading", statusText: null });
     explainStreamError(url, media.error?.code).then(({ message, code, failure }) => {
-      if (mine !== token || sessionLost) return;
+      if (mine !== source.generation || sessionLost) return;
       // A successful probe describes the origin, not the stalled element. It must not turn a
       // confirmed no-progress deadline into an unsupported-codec failure.
       const emptyNetworkSource = media.error?.code === 4 && media.readyState === 0 && !media.buffered.length && !url.startsWith("blob:");
       const kind = !failure && !code && (stalled || emptyNetworkSource) ? "timeout" : failure;
-      lastFailure = kind;
-      if (resumeWanted && recoverableFailure(kind) && !code && recoveryCount < 2) {
-        const at = media.currentTime || get().position; const index = get().index;
-        recoveryCount++; lastFailure = kind;
+      recovery.failure = kind;
+      const at = media.currentTime || get().position;
+      const index = get().index;
+      if (resumeWanted && recoverableFailure(kind) && !code && recovery.scheduleRetry(() => {
+        if (mine === source.generation && !sessionLost && resumeWanted) load(index, { startAt: at, disablePreload: true, automatic: automaticTrack });
+      })) {
         recordPlayback("player.retry", { reason: kind, position: at });
-        retryTimer = setTimeout(() => {
-          retryTimer = null;
-          if (mine === token && !sessionLost && resumeWanted) load(index, { startAt: at, disablePreload: true, automatic: automaticTrack });
-        }, 500 * recoveryCount);
       } else if (resumeWanted && automaticTrack && !playbackInJam() && recoverableFailure(kind) && !code) void downloadedFallback(mine);
       else report(stalled && !failure && !code ? getT().features.networkTimeout : message, code, kind);
-    }).catch(() => { if (mine === token) report(getT().features.networkFailure, undefined, "network"); });
+    }).catch(() => { if (mine === source.generation) report(getT().features.networkFailure, undefined, "network"); });
   }
 
-  onLoadingDeadline = () => { loadingAt = Date.now(); const media = activeMedia(); if (media && resumeWanted && !hiddenPlayBlocked) onError(media, true); };
+  onLoadingDeadline = () => { source.loadingAt = Date.now(); const media = activeMedia(); if (media && resumeWanted && !recovery.hiddenBlocked) onError(media, true); };
   resumeBlockedHandoff = () => {
     const media = activeMedia();
-    if (!hiddenPlayBlocked || !resumeWanted || !media || !playbackCanOutput() || sessionLost) return;
-    hiddenPlayBlocked = false;
+    if (!recovery.hiddenBlocked || !resumeWanted || !media || !playbackCanOutput() || sessionLost) return;
+    recovery.hiddenBlocked = false;
     recordPlayback("player.unlock_handoff", mediaFields(media));
     play(media);
   };
@@ -518,9 +507,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const isActive = () => activeMedia() === media;
     media.addEventListener("loadedmetadata", () => {
       if (!isActive()) return;
-      if (pendingSeek > 0) {
-        media.currentTime = pendingSeek;
-        pendingSeek = 0;
+      if (source.pendingSeek > 0) {
+        media.currentTime = source.pendingSeek;
+        source.pendingSeek = 0;
       }
       if (Number.isFinite(media.duration)) set({ duration: media.duration });
       if (media === videoEl && videoEl.videoWidth && videoEl.videoHeight) {
@@ -533,23 +522,23 @@ export const usePlayer = create<PlayerState>((set, get) => {
     });
     media.addEventListener("playing", () => {
       if (!isActive() || media.paused) return;
-      hiddenPlayBlocked = false;
+      recovery.hiddenBlocked = false;
       normalization.playing(media);
-      loadingAt = Date.now(); set({ status: "playing", statusText: null });
+      source.loadingAt = Date.now(); set({ status: "playing", statusText: null });
       onStarted();
       syncPlaybackState();
     });
     media.addEventListener("pause", () => {
-      if (!isActive() || !media.paused || media.ended || get().status === "loading" || get().status === "error" || recoveryPaused) return;
-      resumeWanted = false; unlockPending = false; set({ status: "paused" });
+      if (!isActive() || !media.paused || media.ended || get().status === "loading" || get().status === "error" || recovery.paused) return;
+      resumeWanted = false; recovery.unlockPending = false; set({ status: "paused" });
       syncPlaybackState();
     });
     media.addEventListener("waiting", () => {
-      if (isActive() && !media.paused) { if (get().status !== "loading") loadingAt = Date.now(); set({ status: "loading" }); recordPlayback("player.waiting", mediaFields(media)); }
+      if (isActive() && !media.paused) { if (get().status !== "loading") source.loadingAt = Date.now(); set({ status: "loading" }); recordPlayback("player.waiting", mediaFields(media)); }
     });
     media.addEventListener("timeupdate", () => {
-      if (!isActive() || pendingSeek > 0) return;
-      if (Math.abs(media.currentTime - get().position) >= 0.2) { loadingAt = Date.now(); set({ position: media.currentTime }); }
+      if (!isActive() || source.pendingSeek > 0) return;
+      if (Math.abs(media.currentTime - get().position) >= 0.2) { source.loadingAt = Date.now(); set({ position: media.currentTime }); }
     });
     media.addEventListener("progress", () => {
       if (!isActive() || !media.buffered.length) return;
@@ -569,16 +558,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const track = s.queue[s.index];
     if (!track) return;
     set({ videoNote: noteFor(track) });
-    if (!loaded || loaded.id !== track.id) return;
+    if (!source.loaded || source.loaded.id !== track.id) return;
     const wasPlaying = s.status === "playing" || s.status === "loading";
     if (needsClipLookup(track, s.preferVideo)) return load(s.index, { startAt: s.position, autoplay: wasPlaying });
     const kind = kindFor(track);
-    if (loaded.kind === kind && (kind === "audio" || loaded.quality === s.quality)) return;
+    if (source.loaded.kind === kind && (kind === "audio" || source.loaded.quality === s.quality)) return;
     load(s.index, { startAt: s.position, autoplay: wasPlaying });
   };
 
   return {
     queue: saved.queue ?? [],
+    queueContext: crypto.randomUUID(),
     original: saved.original ?? null,
     index: saved.index ?? 0,
     status: saved.queue?.length ? "paused" : "idle",
@@ -601,12 +591,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
     playList: (tracks, start = 0) => {
       if (!tracks.length) return;
       const first = tracks[start] ?? tracks[0];
+      const queueContext = crypto.randomUUID();
       if (get().shuffle) {
         const rest = tracks.filter((_, i) => i !== start);
-        set({ queue: [first, ...shuffled(rest)], original: tracks.slice() });
+        set({ queue: [first, ...shuffled(rest)], queueContext, original: tracks.slice() });
         load(0);
       } else {
-        set({ queue: tracks.slice(), original: null });
+        set({ queue: tracks.slice(), queueContext, original: null });
         load(start);
       }
     },
@@ -657,7 +648,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (queue[i]) load(i, { autoplay: s.status === "playing" });
       else {
         activeMedia()?.pause();
-        loaded = null;
+        source.loaded = null;
         set({ index: Math.max(0, queue.length - 1), status: queue.length ? "paused" : "idle", position: 0 });
       }
     },
@@ -671,11 +662,11 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     startRadio: async (track) => {
-      manualRadio?.abort(); const controller = new AbortController(); manualRadio = controller; const mine = token;
+      manualRadio?.abort(); const controller = new AbortController(); manualRadio = controller; const mine = source.generation;
       toast(getT().player.startingRadio(track.title));
       try {
         const related = await api.radio(track.id, controller.signal);
-        if (controller.signal.aborted || mine !== token || sessionLost) return;
+        if (controller.signal.aborted || mine !== source.generation || sessionLost) return;
         get().playList([track, ...related.filter((t) => t.id !== track.id)], 0);
       } catch (e) {
         if (!controller.signal.aborted) toast((e as Error).message, "error");
@@ -684,23 +675,23 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     toggle: () => {
       const s = get();
-      if (retryTimer || s.status === "loading" && resumeWanted) {
+      if (recovery.retrying || s.status === "loading" && resumeWanted) {
         completePreload.clear();
-        cancelRetry(); resumeWanted = false; hiddenPlayBlocked = false; unlockPending = false; token++; activeMedia()?.pause(); loaded = null; set({ status: "paused", statusText: null }); return;
+        recovery.cancelRetry(); resumeWanted = false; recovery.hiddenBlocked = false; recovery.unlockPending = false; source.advance(); activeMedia()?.pause(); source.loaded = null; set({ status: "paused", statusText: null }); return;
       }
       const track = s.queue[s.index];
       if (!track) return;
       const kind = kindFor(track);
       const stale =
-        !loaded ||
-        loaded.id !== track.id ||
-        loaded.kind !== kind ||
-        (kind === "video" && loaded.quality !== s.quality) ||
+        !source.loaded ||
+        source.loaded.id !== track.id ||
+        source.loaded.kind !== kind ||
+        (kind === "video" && source.loaded.quality !== s.quality) ||
         !useSession.getState().offline && needsClipLookup(track, s.preferVideo);
       if (stale || s.status === "error") return load(s.index, { startAt: s.position });
       const media = mediaFor(kind);
       if (media.paused) { resumeWanted = true; play(media); }
-      else { resumeWanted = false; unlockPending = false; media.pause(); }
+      else { resumeWanted = false; recovery.unlockPending = false; media.pause(); }
     },
 
     next: () => {
@@ -721,8 +712,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ position: t });
       const media = activeMedia();
       const track = get().queue[get().index];
-      if (!media || !track || loaded?.id !== track.id || media.readyState === 0) {
-        pendingSeek = t;
+      if (!media || !track || source.loaded?.id !== track.id || media.readyState === 0) {
+        source.pendingSeek = t;
         return;
       }
       media.currentTime = t;
@@ -784,8 +775,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
     setAutoRadio: (autoRadio) => set({ autoRadio }),
     wantsPlayback: () => resumeWanted,
     suspendOutput: () => {
-      completePreload.clear(); if (activeBlob) { URL.revokeObjectURL(activeBlob); activeBlob = null; }
-      cancelRetry(); resumeWanted = false; hiddenPlayBlocked = false; unlockPending = false; token++; loaded = null; pendingSeek = 0;
+      completePreload.clear(); source.replaceBlob();
+      recovery.cancelRetry(); resumeWanted = false; recovery.hiddenBlocked = false; recovery.unlockPending = false; source.advance(); source.loaded = null; source.pendingSeek = 0;
       radioJob?.controller.abort(); manualRadio?.abort();
       if (warmTimer) { clearTimeout(warmTimer); warmTimer = null; }
       for (const media of [audio, videoEl]) {
@@ -800,35 +791,36 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const track = snapshot.queue[snapshot.index];
       const media = activeMedia();
       const autoplay = snapshot.status === "playing" || snapshot.status === "loading";
+      const queueContext = snapshot.queueWindow?.context ?? get().queueContext;
       resumeWanted = autoplay;
-      if (track && media && loaded?.id === track.id && loaded.kind === kindFor(track) &&
-        (loaded.kind === "audio" || loaded.quality === get().quality) && media.readyState > 0 && get().status !== "error") {
-        cancelRetry();
+      if (track && media && source.loaded?.id === track.id && source.loaded.kind === kindFor(track) &&
+        (source.loaded.kind === "audio" || source.loaded.quality === get().quality) && media.readyState > 0 && get().status !== "error") {
+        recovery.cancelRetry();
         const difference = Math.abs(media.currentTime - snapshot.position);
         const drift = snapshot.repeat === "one" && snapshot.duration > 0
           ? Math.min(difference % snapshot.duration, snapshot.duration - difference % snapshot.duration) : difference;
-        if (drift > 1.2 || !autoplay) { pendingSeek = 0; media.currentTime = snapshot.position; }
-        set({ ...snapshot, position: media.currentTime, duration: Number.isFinite(media.duration) && media.duration > 0 ? media.duration : snapshot.duration,
+        if (drift > 1.2 || !autoplay) { source.pendingSeek = 0; media.currentTime = snapshot.position; }
+        set({ ...snapshot, queueContext, position: media.currentTime, duration: Number.isFinite(media.duration) && media.duration > 0 ? media.duration : snapshot.duration,
           status: autoplay ? media.paused || get().status === "loading" ? "loading" : "playing" : "paused", statusText: null });
         media.loop = snapshot.repeat === "one";
         if (autoplay && media.paused) play(media);
         else if (!autoplay) media.pause();
         setMetadata(track); syncPlaybackState(); return;
       }
-      set({ ...snapshot, status: autoplay ? "loading" : "paused", statusText: null, buffered: 0 });
+      set({ ...snapshot, queueContext, status: autoplay ? "loading" : "paused", statusText: null, buffered: 0 });
       if (snapshot.queue.length) load(snapshot.index, { startAt: snapshot.position, autoplay });
       else { get().suspendOutput(); set({ status: "idle" }); }
     },
     warmUpcoming: () => { warmRetries = 0; if (warmTimer) { clearTimeout(warmTimer); warmTimer = null; } warmQueue(); },
     stopSession: () => {
-      cancelRetry();
-      completePreload.clear(); if (activeBlob) { URL.revokeObjectURL(activeBlob); activeBlob = null; }
-      radioJob?.controller.abort(); manualRadio?.abort(); if (warmTimer) clearTimeout(warmTimer); token++; loaded = null; resumeWanted = false;
+      recovery.cancelRetry();
+      completePreload.clear(); source.replaceBlob();
+      radioJob?.controller.abort(); manualRadio?.abort(); if (warmTimer) clearTimeout(warmTimer); source.advance(); source.loaded = null; resumeWanted = false;
       for (const media of [audio, videoEl]) {
         normalization.cancel(media);
         media.pause(); media.removeAttribute("src"); media.load();
       }
-      set({ queue: [], original: null, index: 0, status: "idle", statusText: null, position: 0, duration: 0, buffered: 0 });
+      set({ queue: [], queueContext: crypto.randomUUID(), original: null, index: 0, status: "idle", statusText: null, position: 0, duration: 0, buffered: 0 });
       if ("mediaSession" in navigator) { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = "none"; }
     },
   };
@@ -883,15 +875,16 @@ addEventListener("pagehide", persist);
 function restorePlayback() {
   recordPlayback("page.resume"); void flushPlaybackEvents();
   const state = usePlayer.getState(); state.warmUpcoming();
-  if (resumeWanted && document.visibilityState !== "hidden") { unlockPending = true;
+  if (resumeWanted && document.visibilityState !== "hidden") { recovery.unlockPending = true;
     resumeBlockedHandoff();
     if (playbackCanOutput() && state.status === "playing") {
-      const generation = token;
-      normalization.start(mediaFor(state.mediaKind), () => generation === token && playbackCanOutput() && !sessionLost);
+      const generation = source.generation;
+      normalization.start(mediaFor(state.mediaKind), () => generation === source.generation && playbackCanOutput() && !sessionLost);
     }
   }
-  if (resumeWanted && (state.status === "error" || recoveryPaused) && recoverableFailure(lastFailure) && !unlockRecoveryUsed && document.visibilityState !== "hidden") {
-    unlockRecoveryUsed = true; unlockPending = false; recoveryCount = 0; recordPlayback("player.unlock_recovery"); if (recoveryPaused) { recoveryPaused = false; usePlayer.setState({ status: "error" }); }
+  if (resumeWanted && (state.status === "error" || recovery.paused) && document.visibilityState !== "hidden" && recovery.tryForeground()) {
+    recordPlayback("player.unlock_recovery");
+    if (recovery.paused) { recovery.paused = false; usePlayer.setState({ status: "error" }); }
     usePlayer.getState().toggle();
   }
 }
@@ -907,9 +900,9 @@ addEventListener("online", restorePlayback);
 addEventListener("pageshow", restorePlayback);
 setInterval(() => {
   const state = usePlayer.getState();
-  const media = loaded ? mediaFor(loaded.kind) : null;
+  const media = source.loaded ? mediaFor(source.loaded.kind) : null;
   if (media?.ended && resumeWanted && playbackCanOutput()) media.dispatchEvent(new Event("timeupdate"));
-  if (state.status === "loading" && state.statusText !== "fetchingRadio" && state.statusText !== "findingClip" && loaded && Date.now() - loadingAt > 8000) onLoadingDeadline();
+  if (state.status === "loading" && state.statusText !== "fetchingRadio" && state.statusText !== "findingClip" && source.loaded && Date.now() - source.loadingAt > 8000) onLoadingDeadline();
   void flushPlaybackEvents();
 }, 5000);
 

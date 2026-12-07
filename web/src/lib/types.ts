@@ -1,30 +1,5 @@
-export interface Origin { provider: "youtube-music" | "youtube"; sourceId: string; kind: "playlist" | "album" | "like" | "history"; }
-export interface Track {
-  origin?: Origin;
-  id: string;
-  title: string;
-  artist: string;
-  album?: string;
-  duration: number;
-  thumb: string;
-  art: string;
-  kind: "song" | "video";
-}
-
-export interface Playlist {
-  origin?: Origin;
-  id: string;
-  name: string;
-  createdAt: number;
-  updatedAt: number;
-  tracks: Track[];
-}
-
-export interface Library {
-  favorites: Track[];
-  playlists: Playlist[];
-  history: Track[];
-}
+import type { Track } from "../../../server/src/types.js";
+export type { Origin, Track, Playlist, Library } from "../../../server/src/types.js";
 
 export interface Genre {
   id: string;

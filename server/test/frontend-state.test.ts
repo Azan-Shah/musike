@@ -226,3 +226,45 @@ test("saved playback retains the active song beyond row 500 and a matching shuff
   assert.equal(restored.queue[restored.index].id, track(650).id);
   assert.deepEqual(restored.original!.map((t) => t.id).sort(), restored.queue.map((t) => t.id).sort());
 });
+
+test("a failed post-restore refresh reports a committed backup and can recover the index", async () => {
+  let unavailable = true;
+  const store = makeStore({
+    importLibrary: async () => ({ favoritesAdded: 1, playlistsAdded: 0, playlistsMerged: 0, tracksAdded: 0 }),
+    librarySummary: async () => {
+      if (unavailable) throw new Error("temporary read failure");
+      return summarizeLibrary({ ...empty(), favorites: [track(5)] });
+    },
+  });
+  assert.equal((await store.getState().importLibrary({}, "replace")).favoritesAdded, 1);
+  await flush();
+  assert.equal(store.getState().refreshFailed, true);
+  unavailable = false;
+  await store.getState().refresh({ all: true, favorites: true, playlists: [] });
+  assert.equal(store.getState().refreshFailed, false);
+  assert.equal(store.getState().favorites[0]?.id, track(5).id);
+});
+
+test("a remote edit refreshes affected cached tracks during an unrelated optimistic write", async () => {
+  const data = { ...empty(), playlists: ["one", "two"].map(id => ({ id, name: id, createdAt: 1, updatedAt: 1, tracks: [track(7)] })) };
+  const pending = deferred<{ favorites: Track[] }>();
+  const reads: string[] = [];
+  const store = makeStore({
+    library: async () => structuredClone(data),
+    playlist: async id => { reads.push(id); return structuredClone(data.playlists.find(playlist => playlist.id === id)!); },
+    addFavorite: () => pending.promise,
+  });
+  await store.getState().load();
+  await store.getState().loadPlaylist("one");
+  await store.getState().loadPlaylist("two");
+  const other = store.getState().details.get("two");
+  const write = store.getState().toggleFavorite(track(5));
+  data.playlists[0]!.tracks.push(track(8));
+  await store.getState().refresh({ favorites: false, playlists: ["one"] });
+  assert.equal(store.getState().details.get("one")?.tracks.length, 2);
+  assert.equal(store.getState().details.get("two"), other);
+  assert.deepEqual(reads, ["one", "two", "one"]);
+  assert.equal(store.getState().isFavorite(track(5).id), true);
+  pending.resolve({ favorites: [track(5)] });
+  await write;
+});

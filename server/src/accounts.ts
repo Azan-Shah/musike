@@ -1,3 +1,5 @@
+import { playbackStage } from "./playbackDiagnostics.js";
+import type { LibraryChanges } from "./librarySummary.js";
 import { randomUUID, randomBytes, randomInt, timingSafeEqual, createHash } from "node:crypto";
 import { readFile, copyFile } from "node:fs/promises";
 import { constants } from "node:fs";
@@ -27,6 +29,7 @@ export class Accounts {
   readonly adminPhone: string;
   readonly origin: string;
   readonly now: () => number;
+  onLibraryCommit?: (user: string, change: LibraryChanges) => void;
   onRevoke?: (user: string, deleting: boolean) => Promise<void>;
   private libraries = new Map<string, ReturnType<typeof createLibrary>>();
   private libraryCleanup: ReturnType<typeof setInterval>;
@@ -138,7 +141,11 @@ export class Accounts {
     let lib = this.libraries.get(user);
     if (!lib) {
       lib = createLibrary({ read: async () => (await this.db.get("SELECT json FROM libraries WHERE user_id=?", [user]))?.json ?? null,
-        write: async (json) => { await this.db.run("INSERT INTO libraries(user_id,json,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET json=excluded.json,updated_at=excluded.updated_at", [user, json, this.now()]); } });
+        write: async (json, serializationMs) => { const started = performance.now(); await this.db.run("INSERT INTO libraries(user_id,json,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET json=excluded.json,updated_at=excluded.updated_at", [user, json, this.now()]);
+          playbackStage("library.serialize", { ms: serializationMs });
+          playbackStage("library.persist", { ms: performance.now() - started, bytes: Buffer.byteLength(json) });
+        },
+        committed: change => this.onLibraryCommit?.(user, change) });
       this.libraries.set(user, lib);
     }
     return lib;

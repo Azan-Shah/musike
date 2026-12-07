@@ -17,6 +17,9 @@ type Options = { extract?: typeof ytdlpPlaylist; resolve?: (track: Track, signal
 type Summary = { title: string; total: number; processed: number; added: number; already: number; skipped: number; failed: number; capped: boolean; message?: "legacy-metadata-unverified" | "destination-removed" | "destination-ambiguous" };
 type Checkpoint = Summary & { extracted?: true; creating?: true };
 type Outcome = "added" | "already" | "skipped" | "failed";
+type ResolvedEntry = { position: number; source: Record<string, unknown>; status: Outcome; reason?: string; playable?: Track };
+const COMMIT_SIZE = 20;
+const COMMIT_DELAY = 2000;
 const settled = (status: string): status is Outcome => ["added", "already", "skipped", "failed"].includes(status);
 const fresh = (): Summary => ({ title: "YouTube playlist", total: 0, processed: 0, added: 0, already: 0, skipped: 0, failed: 0, capped: false });
 /** Durable item checkpoints make interrupted imports resumable without duplicating library tracks. */
@@ -154,66 +157,111 @@ export class PlaylistImport {
     }
     await db.run(checkpoint, args());
 
-    for (const entry of entries) {
+    const staged: ResolvedEntry[] = [];
+    const planned = new Set<string>();
+    const stopped = new AbortController();
+    const resolving = AbortSignal.any([signal, stopped.signal]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let writing: Promise<void> | undefined;
+
+    async function commit(batch: ResolvedEntry[]) {
       signal.throwIfAborted();
-      if (settled(entry.status)) continue;
-      const raw = JSON.parse(entry.json);
-      let playable: Track | undefined = entry.status === "adding" ? sanitizeTrack(raw.importTrack) : undefined;
-      let status: Outcome = "added";
-      let reason: string | undefined;
-      if (!playable) {
-        await db.run("UPDATE playlist_import_entries SET status='resolving' WHERE run_id=? AND position=?", [id, entry.position]);
-        const playlist = (await library.getLibrary()).playlists.find(p => p.id === dest);
-        if (!playlist) {
+      const adding = batch.filter(item => item.playable);
+      if (adding.length) {
+        await db.batch(adding.map(item => ({
+          sql: "UPDATE playlist_import_entries SET status='adding',json=? WHERE run_id=? AND position=?",
+          params: [JSON.stringify({ ...item.source, importTrack: item.playable }), id, item.position],
+        })));
+        signal.throwIfAborted();
+      }
+      try {
+        if (adding.length) await library.addToPlaylist(dest!, adding.map(item => item.playable!));
+        else await library.getPlaylist(dest!);
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 404) {
           summary.message = "destination-removed";
           await db.run(checkpoint, args());
-          throw fail(404, "Destination playlist was removed");
         }
-        try {
-          const track = sanitizeTrack({ ...raw, artist: raw?.channel || raw?.uploader, thumb: raw?.id ? `https://i.ytimg.com/vi/${raw.id}/hqdefault.jpg` : "", kind: "video" });
-          if (["private", "premium_only", "subscriber_only"].includes(raw.availability) || /^(\[Private video\]|\[Deleted video\])$/.test(track.title)) {
-            status = "skipped";
-            reason = "unavailable-original";
-          } else if (playlist.tracks.some(t => t.id === track.id)) status = "already";
-          else {
-            const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-            playable = await waitForSignal(this.options.resolve
-              ? this.options.resolve(track, deadline)
-              : resolveStreams(track.id, deadline).then(r => ({ ...track, title: r.title, duration: r.duration })), deadline);
-          }
-        } catch (error) {
-          signal.throwIfAborted();
-          const code = (error as { status?: number; statusCode?: number }).status ?? (error as { statusCode?: number }).statusCode;
-          status = code === 400 || code === 403 || code === 404 ? "skipped" : "failed";
-          reason = error instanceof HttpError && code === 400 ? "invalid-or-unavailable-item" : "provider-unavailable";
-        }
-        if (playable) {
-          signal.throwIfAborted();
-          await db.run("UPDATE playlist_import_entries SET status='adding',json=? WHERE run_id=? AND position=?",
-            [JSON.stringify({ ...raw, importTrack: playable }), id, entry.position]);
-        }
+        throw error;
       }
-      if (playable) {
-        signal.throwIfAborted();
-        // A crash after library persistence replays the same idempotent append.
-        try { await library.addToPlaylist(dest, playable); }
-        catch (error) {
-          if (error instanceof HttpError && error.status === 404) {
-            summary.message = "destination-removed";
-            await db.run(checkpoint, args());
-          }
-          throw error;
-        }
+      for (const item of batch) {
+        summary.processed++;
+        summary[item.status]++;
       }
-      summary.processed++;
-      summary[status]++;
-      const { importTrack: _importTrack, ...source } = raw ?? {};
       await db.batch([
-        { sql: "UPDATE playlist_import_entries SET status=?,json=? WHERE run_id=? AND position=?",
-          params: [status, JSON.stringify({ ...source, importReason: reason }), id, entry.position] },
+        ...batch.map(item => ({
+          sql: "UPDATE playlist_import_entries SET status=?,json=? WHERE run_id=? AND position=?",
+          params: [item.status, JSON.stringify({ ...item.source, importReason: item.reason }), id, item.position],
+        })),
         { sql: checkpoint, params: args() },
       ]);
+      for (const item of adding) planned.delete(item.playable!.id);
     }
+
+    async function flush() {
+      clearTimeout(timer);
+      timer = undefined;
+      while (writing) await writing;
+      resolving.throwIfAborted();
+      if (!staged.length) return;
+      const job = commit(staged.splice(0, COMMIT_SIZE));
+      writing = job;
+      try { await job; }
+      catch (error) { stopped.abort(error); throw error; }
+      finally { if (writing === job) writing = undefined; }
+    }
+
+    try {
+      for (const entry of entries) {
+        resolving.throwIfAborted();
+        if (settled(entry.status)) continue;
+        const raw = JSON.parse(entry.json);
+        const { importTrack, ...source } = raw ?? {};
+        let playable: Track | undefined = entry.status === "adding" ? sanitizeTrack(importTrack) : undefined;
+        let status: Outcome = "added";
+        let reason: string | undefined;
+        if (!playable) {
+          await db.run("UPDATE playlist_import_entries SET status='resolving' WHERE run_id=? AND position=?", [id, entry.position]);
+          let playlist;
+          try { playlist = await library.getPlaylist(dest); }
+          catch (error) {
+            if (error instanceof HttpError && error.status === 404) {
+              summary.message = "destination-removed";
+              await db.run(checkpoint, args());
+            }
+            throw error;
+          }
+          try {
+            const track = sanitizeTrack({ ...source, artist: source.channel || source.uploader, thumb: source.id ? `https://i.ytimg.com/vi/${source.id}/hqdefault.jpg` : "", kind: "video" });
+            if (["private", "premium_only", "subscriber_only"].includes(source.availability) || /^(\[Private video\]|\[Deleted video\])$/.test(track.title)) {
+              status = "skipped";
+              reason = "unavailable-original";
+            } else if (planned.has(track.id) || playlist.tracks.some(t => t.id === track.id)) status = "already";
+            else {
+              const deadline = AbortSignal.any([resolving, AbortSignal.timeout(30_000)]);
+              playable = await waitForSignal(this.options.resolve
+                ? this.options.resolve(track, deadline)
+                : resolveStreams(track.id, deadline).then(r => ({ ...track, title: r.title, duration: r.duration })), deadline);
+            }
+          } catch (error) {
+            resolving.throwIfAborted();
+            const code = (error as { status?: number; statusCode?: number }).status ?? (error as { statusCode?: number }).statusCode;
+            status = code === 400 || code === 403 || code === 404 ? "skipped" : "failed";
+            reason = error instanceof HttpError && code === 400 ? "invalid-or-unavailable-item" : "provider-unavailable";
+          }
+        }
+        resolving.throwIfAborted();
+        if (playable) planned.add(playable.id);
+        staged.push({ position: entry.position, source, status, reason, playable });
+        if (staged.length >= COMMIT_SIZE) await flush();
+        else timer ??= setTimeout(() => void flush().catch(() => {}), COMMIT_DELAY);
+      }
+      while (staged.length || writing) await flush();
+    } finally {
+      clearTimeout(timer);
+      await writing?.catch(() => {});
+    }
+    resolving.throwIfAborted();
     const partial = summary.failed || summary.skipped || summary.capped || summary.message;
     await db.run("UPDATE playlist_imports SET status=?,updated_at=? WHERE id=? AND user_id=?", [partial ? "partial" : "done", this.accounts.now(), id, user]);
   }

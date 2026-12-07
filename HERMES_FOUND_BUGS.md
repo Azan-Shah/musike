@@ -1238,3 +1238,8 @@ Regression test: a rejected `start` leaves exactly one `start_failed` log; the n
 - Prod deploy of this fix verified for image tag, health and public URL; live history-sync acceptance (play ≥10s, check YT Music history) remains with the user.
 
 REVIEW REQUESTED — focus: (1) the 60-second backoff constant (vs 5 minutes for client_failed); (2) the link-unchanged guard (a cookie re-link mid-play is preserved); (3) plays during the backoff window are not recorded (accepted cost).
+
+
+## 7 December 2026 — remediation verification
+
+Playback room writes now commit before publication, with fault fixtures for claim and acknowledgement retry. The matched web/player release also adds owner-scoped Library refresh, in-playlist search, and finer cache admission. The existing locked-screen and provider acceptance items remain tracked for physical staging. See the December 7 sections of TEST-RESULTS.md and ACCEPTANCE-CHECKLIST.md for the exact local checks.

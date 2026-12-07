@@ -240,6 +240,9 @@ export const en = {
   },
 
   collection: {
+    search: "Search in playlist",
+    clearSearch: "Clear playlist search",
+    noMatches: "No songs match your search",
     labelPlaylist: "Playlist",
     labelFavorites: "Collection",
     labelHistory: "History",

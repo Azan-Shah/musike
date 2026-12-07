@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { playbackStage } from "./playbackDiagnostics.js";
@@ -7,7 +7,7 @@ import { msg } from "./i18n.js";
 import { config } from "./config.js";
 import { resolveDirectAudio, invalidate, resolveStreams, type StreamFormat } from "./ytdlp.js";
 import { TaskQueue, QueueError } from "./taskQueue.js";
-import { needWindow, releaseWindow, reserveBytes, releaseBytes, consumeBytes, leaseFile, mutateCache, acquireFileLease } from "./cacheBudget.js";
+import { needWindow, releaseWindow, reserveBytes, releaseBytes, publishCache, noteCacheHit, acquireFileLease } from "./cacheBudget.js";
 
 import { measureLoudness, validLoudness, type LoudnessMeasurement } from "./mediaLoudness.js";
 import { tools } from "./tools.js";
@@ -169,6 +169,7 @@ export class AudioCache {
         const now = new Date();
         await utimes(file, now, now).catch(() => {});
       }
+      noteCacheHit(file);
       const rendition = renditionOf(info);
       const loudness = meta.analysis?.rendition === rendition && validLoudness(meta.analysis) ? meta.analysis : undefined;
       if (!loudness && info.size <= 64 * 1024 * 1024) this.analyze(file, rendition);
@@ -189,12 +190,12 @@ export class AudioCache {
         if (renditionOf(await stat(file)) !== rendition) return;
         const analysis = await measureLoudness(file, signal);
         if (!analysis) throw new Error("No integrated loudness result");
-        await mutateCache(async () => {
-          if (signal.aborted || renditionOf(await stat(file)) !== rendition) return;
-          const meta = JSON.parse(await readFile(metaFile, "utf8")) as CacheMetadata;
-          await writeFile(temporary, JSON.stringify({ ...meta, analysis: { ...analysis, rendition } }), { flag: "wx" });
-          await rename(temporary, metaFile);
-        });
+        if (signal.aborted) return;
+        const meta = JSON.parse(await readFile(metaFile, "utf8")) as CacheMetadata;
+        await writeFile(temporary, JSON.stringify({ ...meta, analysis: { ...analysis, rendition } }), { flag: "wx" });
+        const id = path.basename(file).slice(0, 11);
+        if (!await publishCache(id, [{ from: temporary, to: metaFile }], undefined,
+          async () => !signal.aborted && renditionOf(await stat(file)) === rendition)) throw new BudgetFull();
       } finally {
         release();
         await rm(temporary, { force: true });
@@ -236,24 +237,31 @@ export class AudioCache {
     try {
       if (response.status !== 200 || response.headers.has("content-range") || !response.body) throw new Error("No complete audio body");
       const length = Number(response.headers.get("content-length"));
-      if (length > 0 && !await reserveBytes(token, length + 64, id)) throw new BudgetFull();
+      const metadataBytes = 64;
+      let reserved = 0;
+      if (length > 0) {
+        reserved = await reserveBytes(token, length + metadataBytes, id);
+        if (!reserved) throw new BudgetFull();
+      }
       await mkdir(config.cacheDir, { recursive: true }); handle = await open(tmp, "wx");
       const reader = response.body.getReader(); let size = 0;
       try {
         while (true) {
           check(signal); const { done, value } = await cancellable(reader.read(), AbortSignal.any([signal, AbortSignal.timeout(120_000)])); if (done) break;
-          if ((!(length > 0) || size + value.byteLength > length) && !await reserveBytes(token, value.byteLength + (size ? 0 : 64), id)) throw new BudgetFull();
-          await handle.writeFile(value); size += value.byteLength; await consumeBytes(token, value.byteLength);
+          const required = size + value.byteLength + metadataBytes - reserved;
+          if (required > 0) {
+            const added = await reserveBytes(token, Math.max(required, 256 * 1024), id, required);
+            if (!added) throw new BudgetFull();
+            reserved += added;
+          }
+          await handle.writeFile(value);
+          size += value.byteLength;
         }
       } catch (error) { await reader.cancel().catch(() => {}); throw error; }
       if (!size || length > 0 && size !== length) throw new Error("Incomplete audio cache body");
       await handle.close(); handle = null;
-      const release = leaseFile(file);
-      try { await mutateCache(async () => {
-        await rename(tmp, file);
-        await writeFile(meta, JSON.stringify({ mime: format.mime, size }));
-        await rename(meta, file.replace(/\.bin$/, ".json"));
-      }); } finally { release(); }
+      await writeFile(meta, JSON.stringify({ mime: format.mime, size }), { flag: "wx" });
+      if (!await publishCache(id, [{ from: tmp, to: file }, { from: meta, to: file.replace(/\.bin$/, ".json") }], token)) throw new BudgetFull();
       playbackStage("prepare.complete", { videoId: id, bytes: size, warm: true });
       if (tools().ffmpeg && size <= 64 * 1024 * 1024) {
         void stat(file).then(info => this.analyze(file, renditionOf(info))).catch(() => {});
@@ -261,7 +269,8 @@ export class AudioCache {
       return { file, mime: format.mime };
     } finally {
       selected.cancel(); await response.body?.cancel().catch(() => {}); await handle?.close().catch(() => {});
-      await rm(tmp, { force: true }); await rm(meta, { force: true }); await releaseBytes(token);
+      try { await Promise.all([rm(tmp, { force: true }), rm(meta, { force: true })]); }
+      finally { await releaseBytes(token); }
     }
   }
   update(client: string, current: string, upcoming: string[], depth: number, revision?: number) {

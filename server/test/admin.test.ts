@@ -126,3 +126,82 @@ test("incoming share pagination uses the signed-in owner and returns only bounde
     assert.ok((await f.call("/api/social/shares", recipient.cookie)).json().shares.every(s => s.permission === "viewer"));
   } finally { await f.cleanup(); }
 });
+
+test("independent admin setting patches compose under concurrent requests", async () => {
+  const f = await fixture();
+  try {
+    const { cookie } = await f.login(1);
+    const results = await Promise.all([
+      f.call("/api/admin/settings", cookie, { media: { lookahead: 7 } }, "PATCH"),
+      f.call("/api/admin/settings", cookie, { media: { cacheMb: 0 }, otpExpiry: 240 }, "PATCH"),
+    ]);
+    assert.ok(results.every(result => result.statusCode === 200));
+    const settings = (await f.call("/api/admin/settings", cookie)).json();
+    assert.equal(settings.media.lookahead, 7);
+    assert.equal(settings.media.cacheMb, 0);
+    assert.equal(settings.otpExpiry, 240);
+  } finally { await f.cleanup(); }
+});
+
+test("Library updates reach two same-owner sessions and stay scoped to the authenticated account", async () => {
+  const f = await fixture();
+  const handles: AbortController[] = [];
+  try {
+    const alice = await f.login(1);
+    const second = await f.login(1);
+    const invite = (await f.call("/api/admin/invites", alice.cookie, {})).json().code;
+    const bob = await f.login(2, invite);
+    const base = await f.app.listen({ host: "127.0.0.1", port: 0 });
+    assert.equal((await f.call("/api/library/updates")).statusCode, 401);
+    async function subscribe(cookie: string) {
+      const controller = new AbortController();
+      handles.push(controller);
+      const response = await fetch(`${base}/api/library/updates`, {
+        headers: { cookie }, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+      });
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream/);
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let pending = "";
+      return async () => {
+        for (;;) {
+          const end = pending.indexOf("\n\n");
+          if (end >= 0) {
+            const event = pending.slice(0, end);
+            pending = pending.slice(end + 2);
+            if (event.startsWith("data: ")) return JSON.parse(event.slice(6));
+            continue;
+          }
+          const chunk = await reader.read();
+          if (chunk.done) return null;
+          pending += decoder.decode(chunk.value, { stream: true });
+        }
+      };
+    }
+    const [one, two, other] = await Promise.all([subscribe(alice.cookie), subscribe(second.cookie), subscribe(bob.cookie)]);
+    const initial = await Promise.all([one(), two(), other()]);
+    assert.ok(initial.every(event => event.all && Number.isSafeInteger(event.revision)));
+    const created = await f.call("/api/playlists", alice.cookie, { name: "Private playlist" });
+    assert.equal(created.statusCode, 200);
+    const id = created.json().id;
+    const [first, mirror] = await Promise.all([one(), two()]);
+    for (const event of [first, mirror]) {
+      assert.deepEqual(event.playlists, [id]);
+      assert.equal(event.favorites, false);
+      assert.doesNotMatch(JSON.stringify(event), /Private playlist/);
+    }
+    const track = { id: "00000000001", title: "Song", artist: "Fixture", kind: "song" };
+    assert.equal((await f.call("/api/favorites/00000000001", bob.cookie, track, "PUT")).statusCode, 200);
+    const privateEvent = await other();
+    assert.deepEqual(privateEvent.playlists, []);
+    assert.equal(privateEvent.favorites, true);
+    assert.equal((await f.call("/api/library", second.cookie)).json().playlists[0]?.id, id);
+    assert.equal((await f.call("/api/library", bob.cookie)).json().playlists.length, 0);
+    assert.equal((await f.call(`/api/admin/users/${bob.user.id}`, alice.cookie, { status: "disabled" }, "PATCH")).statusCode, 200);
+    assert.equal(await other(), null);
+  } finally {
+    for (const controller of handles) controller.abort();
+    await f.cleanup();
+  }
+});

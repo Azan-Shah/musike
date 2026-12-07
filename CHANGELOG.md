@@ -1,3 +1,11 @@
+# 7 December 2026 — Musike remediation and playlist search
+
+- Added search within personal playlists and Favorites. Filtering applies to the entire collection while the selected track plays in its full collection context. Next-up paging follows the same queue through edits and track advances.
+- Added authenticated, post-commit Library updates across open browsers and PWA clients. Kept optimistic edits and separated a confirmed backup write from its subsequent Library refresh.
+- Staged playback candidate state before SQLite confirmation and made failed acknowledgements retryable. Added negotiated position-only requests and split source lifecycle and retry handling from player orchestration.
+- Batched playlist-link import writes. Added in-process cache accounting, bounded audio reservations and HD admission. Reduced Admin and import polling overlap and deferred settings UI loading until open.
+- Fixed stale-asset 404s, modal keyboard focus, failed playlist-delete navigation, concurrent admin settings patches and exact backup-version validation. No storage migrations. See `TEST-RESULTS.md` and `ACCEPTANCE-CHECKLIST.md` for fixture coverage and staging checks.
+
 # 2 December 2026 — locked playback, song downloads and restore recovery
 
 - Keep a complete collection started on the active device, including playback that first claims free output. Sync and same-installation mirrors carry bounded, revisioned windows so position commands target the correct occurrence.

@@ -6,13 +6,13 @@ import { Rail } from "../components/Rail";
 import { MiniPlayer, TabBar } from "../components/MobileChrome";
 import { PlayerBar } from "../components/PlayerBar";
 import { NowPlayingSheet, PanelDrawer, SidePanel } from "../components/NowPlaying";
-import { SettingsDialog } from "../components/SettingsDialog";
+import { SettingsHost } from "../components/SettingsHost";
 import { Toasts } from "../components/Toasts";
 import { MD, useMediaQuery } from "../hooks/useMediaQuery";
 import { useRouteScroll } from "../hooks/useRouteScroll";
 import { useT } from "../i18n";
 import { pauseOfflineNetwork, logoutOfflineData, offlineOwner, refreshOffline, offlineLibrarySnapshot } from "../lib/offlineDownloads";
-import { offlineSummary } from "../lib/offlineStore";
+import { offlineSettings } from "../lib/offlineStore";
 import { setOfflineOutput } from "../lib/playbackSync";
 import { NOW_PLAYING_HASH, paths } from "../lib/routes";
 import { usePlayer } from "../player/player";
@@ -47,9 +47,9 @@ export function OfflineExperience() {
     let stopped = false; let unlock: (() => void) | undefined;
     pauseOfflineNetwork(); setOfflineOutput(false); usePlayer.getState().suspendOutput();
     const owner = offlineOwner();
-    if (owner) void offlineSummary(owner).then(async data => {
+    if (owner) void offlineSettings(owner).then(async settings => {
       if (stopped) return;
-      if (!data.settings.eligible) { setError(t.offline.outputBlocked); return; }
+      if (!settings.eligible) { setError(t.offline.outputBlocked); return; }
       if (!navigator.locks) { setError(t.offline.tabBlocked); return; }
       await navigator.locks.request(`musike-offline-output:${owner}`, { ifAvailable: true }, async lock => {
         if (stopped) return;
@@ -100,7 +100,7 @@ export function OfflineExperience() {
     </div>
     {canPlay && (isMd ? <PlayerBar /> : <><MiniPlayer /><TabBar /></>)}
     {canPlay && <><PanelDrawer /><NowPlayingSheet open={!isMd && location.hash === `#${NOW_PLAYING_HASH}`} onClose={() => navigate({ hash: "" }, { replace: true })} /></>}
-    <ShortcutsDialog /><SettingsDialog /><Toasts />
+    <ShortcutsDialog /><SettingsHost /><Toasts />
   </div>;
 }
 const locationReload = () => window.location.reload();

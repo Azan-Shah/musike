@@ -1,3 +1,7 @@
+# Current package — 7 December 2026 remediation
+
+`Musike_Remediation_Build_20261207.zip` contains the full fork source, existing operator examples, the matched standalone server and the compiled web/PWA. Verify each included file against `RELEASE-SHA256.json`. Historical manifests and patches identify their own releases. The current package carries no runtime account data, operator secrets, dependency trees, or Discord SDK binaries.
+
 # Current package — prebuilt performance release
 
 `Musike_Performance_Release_20261124.zip` contains the source based on `musike-main (10).zip`, all approved performance changes, the compiled server and PWA, and `PERFORMANCE_RELEASE_AUDIT.md`. Extract the ZIP into a clean staging directory and follow `START_HERE.md`. Historical patches in the repository are reference material.

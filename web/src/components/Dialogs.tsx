@@ -58,7 +58,7 @@ export function AddToPlaylistDialog() {
           </label>
           <input
             id="new-playlist"
-            autoFocus
+            data-dialog-initial-focus
             value={name}
             maxLength={80}
             onChange={(e) => setName(e.target.value)}
@@ -157,7 +157,7 @@ export function NamePlaylistDialog({
         </label>
         <input
           id="playlist-name"
-          autoFocus
+          data-dialog-initial-focus
           value={name}
           maxLength={80}
           onChange={(e) => setName(e.target.value)}

@@ -114,3 +114,34 @@ test("refresh restores paused intent with the same grant and after a release", a
     assert.equal(reclaimed.snapshot.position, 20);
   } finally { await f.cleanup(); }
 });
+
+test("failed sync persistence preserves grant, sequence and commands for a retry", async () => {
+  const f = await fixture();
+  const run = f.a.db.run.bind(f.a.db);
+  let failWrite = false;
+  f.a.db.run = (sql, params) => failWrite && sql.startsWith("INSERT INTO playback_state")
+    ? Promise.reject(new Error("fixture disk failure")) : run(sql, params);
+  try {
+    const device = await f.sync.register(f.user, "session", "fixture-client", "Browser");
+    failWrite = true;
+    await assert.rejects(f.sync.act(f.user, "session", device.deviceId, { type: "claim" }), /fixture disk failure/);
+    assert.equal((await f.sync.read(f.user, "session", device.deviceId)).active, null);
+    failWrite = false;
+    const claimed = await f.sync.act(f.user, "session", device.deviceId, { type: "claim" });
+    const window = { revision: "queue-test-1", offset: 0, context: "playlist-run-1" };
+    const command = await f.sync.act(f.user, "session", device.deviceId, { type: "command", action: "next", args: [] });
+    const packet = { type: "snapshot", epoch: claimed.epoch, seq: 1, snapshot: { ...snapshot(), queueWindow: window }, ack: command.command!.id };
+    failWrite = true;
+    await assert.rejects(f.sync.act(f.user, "session", device.deviceId, packet), /fixture disk failure/);
+    assert.equal((await f.sync.read(f.user, "session", device.deviceId)).command?.id, command.command!.id);
+    failWrite = false;
+    const retry = await f.sync.act(f.user, "session", device.deviceId, packet);
+    assert.equal(retry.command, null);
+    const tick = { type: "position", epoch: claimed.epoch, seq: 2, position: 21, duration: 180, queueRevision: window.revision };
+    await assert.rejects(f.sync.act(f.user, "session", device.deviceId, { ...tick, queueRevision: "old-revision" }), /queue changed/);
+    const afterTick = await f.sync.act(f.user, "session", device.deviceId, tick);
+    assert.equal(afterTick.snapshot.queue, retry.snapshot.queue);
+    assert.equal(afterTick.snapshot.position, 21);
+    assert.deepEqual(afterTick.snapshot.queueWindow, window);
+  } finally { failWrite = false; await f.cleanup(); }
+});

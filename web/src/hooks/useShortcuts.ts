@@ -16,6 +16,7 @@ export function useShortcuts() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || (e.target instanceof HTMLElement && e.target.closest("[aria-modal=true]"))) return;
       if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
       if (useSession.getState().offline && /^[lLvV/]$/.test(e.key)) return;
       if (useUi.getState().menu || useUi.getState().addToPlaylist) return;

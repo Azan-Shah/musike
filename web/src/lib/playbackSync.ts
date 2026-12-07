@@ -6,14 +6,12 @@ import { accountRequest } from "../stores/session";
 import { getT } from "../i18n";
 import { toast } from "../stores/ui";
 import type { Track } from "./types";
-import type { QueueWindow } from "../../../server/src/playbackSync.js";
 import type { usePlayer } from "../player/player";
 
-export interface SharedPlayback {
-  queue: Track[]; original: Track[] | null; index: number; position: number; duration: number; status: "idle" | "loading" | "playing" | "paused" | "error";
-  shuffle: boolean; repeat: "off" | "all" | "one"; autoRadio: boolean; queueWindow?: QueueWindow;
-}
-interface View { takeoverAvailable?: boolean; deviceId: string; active: string | null; epoch: number; revision: number; updatedAt: number; snapshot: SharedPlayback;
+import { currentQueuePosition, queueProjection, type SharedPlayback } from "./playbackProjection";
+export type { SharedPlayback } from "./playbackProjection";
+
+interface View { takeoverAvailable?: boolean; positionUpdates?: true; deviceId: string; active: string | null; epoch: number; revision: number; updatedAt: number; snapshot: SharedPlayback;
   devices: { id: string; name: string; online: boolean }[]; command: { id: string; action: string; args: unknown[]; queueRevision?: string } | null; transfer: string | null; }
 export const usePlaybackDevices = create<{ enabled: boolean; connected: boolean; view: View | null; error: string }>(() => ({ enabled: false, connected: false, view: null, error: "" }));
 let allowed = true;
@@ -37,34 +35,6 @@ const documentClientId = crypto.randomUUID();
 const positional = (action: string) => action === "jumpTo" || action === "removeAt";
 type RestoreIntent = { epoch: number; position: number; play: boolean };
 
-function queueProjection(store: Store) {
-  let previous: { source: Track[]; order: Track[] | null; queue: Track[]; original: Track[] | null; window: QueueWindow } | undefined;
-  return (): SharedPlayback => {
-    const s = store.getState();
-    const offset = s.queue.length > 500 ? Math.max(0, s.index - 100) : 0;
-    if (!previous || previous.source !== s.queue || previous.order !== s.original || previous.window.offset !== offset) {
-      const queue = s.queue.slice(offset, offset + 500);
-      const counts = new Map<string, number>();
-      for (const track of queue) counts.set(track.id, (counts.get(track.id) ?? 0) + 1);
-      const original = s.original?.filter(track => {
-        const count = counts.get(track.id) ?? 0;
-        if (!count) return false;
-        counts.set(track.id, count - 1);
-        return true;
-      }) ?? null;
-      previous = { source: s.queue, order: s.original, queue, original, window: { revision: crypto.randomUUID(), offset } };
-    }
-    return { queue: previous.queue, original: previous.original, queueWindow: previous.window,
-      index: Math.max(0, Math.min(previous.queue.length - 1, s.index - offset)),
-      position: s.position, duration: s.duration, status: s.status, shuffle: s.shuffle, repeat: s.repeat, autoRadio: s.autoRadio };
-  };
-}
-
-function currentQueuePosition(snapshot: SharedPlayback, index: number, revision?: string) {
-  if (index < 0 || index >= snapshot.queue.length || (revision ? revision !== snapshot.queueWindow?.revision : snapshot.queueWindow?.offset)) return null;
-  return index + (snapshot.queueWindow?.offset ?? 0);
-}
-
 /** Injected into the real player once AuthGate has established the owner. No server imports. */
 function startCoordinator(store: Store, snapshot: () => SharedPlayback, instanceId: string, clientId: string = documentClientId) {
   const restoreKey = `musike:resume-output:${clientId}`;
@@ -80,6 +50,8 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
   let controller: AbortController | null = null; let reconnect: ReturnType<typeof setTimeout> | null = null;
   let chain = Promise.resolve(); let lastCommand = ""; let transferAck = ""; let publishing = false; let dirty = false; let sentAt = 0;
   let lastPacketAt = Date.now();
+  let ackRetryAt = 0;
+  let queuedCommand = "";
   let transferAckAt = 0; let claimStarted = 0;
   const originals = new Map(actions.map((name) => [name, (store.getState() as unknown as Player)[name] as (...args: unknown[]) => unknown]));
   const fail = (error: unknown) => {
@@ -91,7 +63,9 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
     if (stopped || view && next.revision < view.revision) return;
     // The player restores shuffle using track object membership. JSON transport loses
     // those shared references, so reconnect the original order to this queue's objects.
-    if (next.snapshot.original) {
+    if (view?.snapshot.queueWindow && next.snapshot.queueWindow?.revision === view.snapshot.queueWindow.revision) {
+      next = { ...next, snapshot: { ...next.snapshot, queue: view.snapshot.queue, original: view.snapshot.original } };
+    } else if (next.snapshot.original) {
       const byId = new Map<string, Track[]>();
       for (const track of next.snapshot.queue) {
         const group = byId.get(track.id);
@@ -107,7 +81,7 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
     applying = true;
     if (!wasAllowed && allowed && claimStarted) { recordPlayback("sync.transfer_granted", { ms: Date.now() - claimStarted }); claimStarted = 0; }
     if (wasAllowed && !allowed) store.getState().suspendOutput();
-    if (!allowed || !wasAllowed) store.setState({ ...next.snapshot, statusText: null, buffered: 0 });
+    if (!allowed || !wasAllowed) store.setState({ ...next.snapshot, queueContext: next.snapshot.queueWindow?.context ?? store.getState().queueContext, statusText: null, buffered: 0 });
     applying = false;
     usePlaybackDevices.setState({ view: next, connected: true, error: "" });
     if (allowed && next.transfer) {
@@ -120,11 +94,13 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
       return;
     }
     const command = next.command;
-    if (allowed && command && command.id !== lastCommand) {
-      lastCommand = command.id; const receivedAt = Date.now();
+    if (allowed && command && command.id !== lastCommand && command.id !== queuedCommand) {
+      queuedCommand = command.id;
+      const receivedAt = Date.now();
       recordPlayback("sync.command_received", { reason: command.action });
       void perform(async () => {
         if (!allowed || view?.transfer || view?.command?.id !== command.id) return;
+        lastCommand = command.id;
         applying = true;
         try {
           if (command.action === "resume") store.getState().resumeOutput({ ...next.snapshot, status: command.args[0] === false ? "paused" : "playing" });
@@ -135,8 +111,9 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
           } else await originals.get(command.action)?.(...command.args);
           if (command.action === "seek" || command.action === "jam") recordPlayback("sync.command_applied", { reason: command.action, ms: Date.now() - receivedAt });
         } finally { applying = false; }
+        ackRetryAt = Date.now() + 1500;
         await publishNow(command.id);
-      });
+      }).finally(() => { if (queuedCommand === command.id) queuedCommand = ""; });
     }
   };
   async function publishNow(ack?: string, pausedForTransfer = false) {
@@ -148,7 +125,16 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
     // immediate ack would snapshot "playing" and the grant would be refused until
     // some later retry (or never). The pause is already requested, so report it.
     if (pausedForTransfer) current.status = "paused";
-    const result = await post({ type: "snapshot", epoch, seq: ++seq, snapshot: current, ack, pausedForTransfer });
+    const previous = view.snapshot;
+    const compact = view.positionUpdates && !view.transfer && !ack && !pausedForTransfer && current.queueWindow &&
+      current.queueWindow.revision === previous.queueWindow?.revision && current.index === previous.index &&
+      current.status === previous.status && current.shuffle === previous.shuffle &&
+      current.repeat === previous.repeat && current.autoRadio === previous.autoRadio;
+    const message = compact ?
+      { type: "position", epoch, seq: ++seq, queueRevision: current.queueWindow!.revision, position: current.position, duration: current.duration } :
+      { type: "snapshot", epoch, seq: ++seq, snapshot: current, ack, pausedForTransfer };
+    recordPlayback("sync.publish", { operation: message.type });
+    const result = await post(message);
     sentAt = Date.now(); receive(result);
   }
   function publish(ack?: string, pausedForTransfer = false): Promise<void> {
@@ -246,6 +232,11 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
   const timer = setInterval(() => {
     if (dirty && allowed && Date.now() - sentAt >= 5000) { dirty = false; void publish(); }
     if (view?.transfer && allowed && !transferAck && Date.now() - transferAckAt >= 5000) receive(view);
+    const ack = view?.command?.id;
+    if (allowed && ack && ack === lastCommand && !queuedCommand && !view?.transfer && Date.now() >= ackRetryAt) {
+      ackRetryAt = Date.now() + 1500;
+      void perform(async () => { if (view?.command?.id === ack && !view.transfer) await publishNow(ack); });
+    }
     if (view && Date.now() - sentAt >= 15000) { sentAt = Date.now(); void perform(async () => receive(await post({ type: "ping" }))); }
     if (Date.now() - lastPacketAt > 45000) controller?.abort();
   }, 1000);
@@ -357,8 +348,13 @@ function attachPlaybackSync(store: Store, instanceId: string) {
         } catch { /* Malformed or obsolete mirror message. */ }
       }
     } else if (data.type === "state") {
-      mirrored = data.snapshot;
-      allowed = false; store.setState({ ...data.snapshot, buffered: 0, statusText: null });
+      const snapshot = data.snapshot as SharedPlayback;
+      if (mirrored?.queueWindow && snapshot.queueWindow?.revision === mirrored.queueWindow.revision) {
+        snapshot.queue = mirrored.queue;
+        snapshot.original = mirrored.original;
+      }
+      mirrored = snapshot;
+      allowed = false; store.setState({ ...snapshot, queueContext: snapshot.queueWindow?.context ?? store.getState().queueContext, buffered: 0, statusText: null });
       usePlaybackDevices.setState(data.devices);
     }
   };
@@ -373,11 +369,15 @@ function attachPlaybackSync(store: Store, instanceId: string) {
     catch { installation = documentClientId; }
     dispose = startCoordinator(store, project, instanceId, installation);
     const unsubscribe = usePlaybackDevices.subscribe(broadcast);
-    let lastSent = 0;
+    let lastSent = Date.now();
     const playerSubscription = store.subscribe((s, old) => {
       if (s.queue !== old.queue || s.index !== old.index || s.status !== old.status || Math.abs(s.position - old.position) > 1.2 || Date.now() - lastSent >= 1000) { lastSent = Date.now(); broadcast(); }
     });
-    const timer = setInterval(broadcast, 1000);
+    const timer = setInterval(() => {
+      if (Date.now() - lastSent < 1000) return;
+      lastSent = Date.now();
+      broadcast();
+    }, 1000);
     await new Promise<void>(resolve => { releaseLock = resolve; });
     clearInterval(timer); playerSubscription(); unsubscribe(); dispose?.(); dispose = undefined; leader = false;
   }).catch(() => {});

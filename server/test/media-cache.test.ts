@@ -36,6 +36,11 @@ test("HD downloads coalesce, async cache hits avoid tools, and pruning coalesces
     await a;
     await assert.rejects(readFile(old), { code: "ENOENT" });
     assert.equal(await readFile(file, "utf8"), "video");
+    config.cacheMaxBytes = 4;
+    await assert.rejects(downloadHd("00000000003"), error => (error as { status?: number }).status === 503);
+    await assert.rejects(readFile(path.join(dir, "00000000003.720.part.mp4")), { code: "ENOENT" });
+    await assert.rejects(readFile(path.join(dir, "00000000003.720.mp4")), { code: "ENOENT" });
+    assert.equal(await readFile(file, "utf8"), "video");
   } finally {
     Object.assign(config, previous);
     await refreshTools();

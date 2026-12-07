@@ -1,3 +1,4 @@
+import { playbackStage } from "./playbackDiagnostics.js";
 import type { FastifyInstance } from "fastify";
 import type { Accounts } from "./accounts.js";
 import { fail } from "./accounts.js";
@@ -17,6 +18,8 @@ export function registerPlayback(app: FastifyInstance, accounts: Accounts | null
   app.post("/api/playback/sync", { bodyLimit: 2 * 1024 * 1024 }, (req) => {
     const { user, session } = owner(req); const b = req.body as Record<string, unknown>;
     if (!b || typeof b.deviceId !== "string") throw fail(400, "Invalid playback device");
+    playbackStage("sync.receive", { operation: b.type === "position" ? "position" : b.type === "snapshot" ? "snapshot" : "command",
+      bytes: Number(req.headers["content-length"]) });
     return sync.act(user, session, b.deviceId, b);
   });
   app.get("/api/playback/state", (req) => {
@@ -33,11 +36,14 @@ export function registerPlayback(app: FastifyInstance, accounts: Accounts | null
     let ended = false;
     let blocked = false;
     let pending: SyncView | null = null;
+    let lastState = "";
     const flush = () => {
       if (ended || !opened || blocked || !pending || reply.raw.destroyed) return;
       const next = pending;
       pending = null;
-      blocked = !reply.raw.write(`data: ${JSON.stringify(next)}\n\n`);
+      const frame = `data: ${JSON.stringify(next)}\n\n`;
+      playbackStage("sync.frame", { bytes: Buffer.byteLength(frame) });
+      blocked = !reply.raw.write(frame);
       if (blocked) reply.raw.once("drain", () => { blocked = false; flush(); });
     };
     const close = () => {
@@ -49,7 +55,14 @@ export function registerPlayback(app: FastifyInstance, accounts: Accounts | null
       streams.delete(close);
       if (opened && !reply.raw.destroyed) reply.raw.end();
     };
-    const send = (view: SyncView) => { if (!ended) { pending = view; flush(); } };
+    const send = (view: SyncView) => {
+      if (ended) return;
+      const key = JSON.stringify([view.revision, view.takeoverAvailable, view.command?.id, view.devices]);
+      if (key === lastState) return;
+      lastState = key;
+      pending = view;
+      flush();
+    };
 
     reply.raw.once("close", close);
     try { dispose = await sync.subscribe(user, session, id, send); }

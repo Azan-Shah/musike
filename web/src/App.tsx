@@ -9,7 +9,8 @@ import { MiniPlayer, TabBar } from "./components/MobileChrome";
 import { NowPlayingSheet, PanelDrawer, SidePanel } from "./components/NowPlaying";
 import { PlayerBar } from "./components/PlayerBar";
 import { Rail } from "./components/Rail";
-import { SettingsDialog } from "./components/SettingsDialog";
+import { SettingsHost } from "./components/SettingsHost";
+import { startLibraryUpdates } from "./lib/libraryUpdates";
 import { Toasts } from "./components/Toasts";
 import { TrackMenu } from "./components/TrackMenu";
 import { FloatingVideo, Theater } from "./components/Video";
@@ -46,10 +47,12 @@ export default function App() {
   return offline ? <OfflineExperience /> : <OnlineApp />;
 }
 function OnlineApp() {
-  const session = useSession();
+  const accountsEnabled = useSession(s => s.enabled);
+  const owner = useSession(s => s.user?.id);
+  const admin = useSession(s => s.user?.role === "admin");
   useEffect(() => {
-    if (session.enabled && session.user) { const stopSync = startPlaybackSync(usePlayer); const stopJams = startJams(); return () => { stopJams(); stopSync(); }; }
-  }, [session.enabled, session.user?.id]);
+    if (accountsEnabled && owner) { const stopSync = startPlaybackSync(usePlayer); const stopJams = startJams(); return () => { stopJams(); stopSync(); }; }
+  }, [accountsEnabled, owner]);
   const location = useLocation();
   const legacy = legacyRedirect(location.pathname, location.search, location.hash);
   const navigate = useNavigate();
@@ -65,11 +68,12 @@ function OnlineApp() {
 
   useEffect(() => {
     void loadLibrary();
-  }, [loadLibrary, session.enabled, session.user?.id]);
+  }, [loadLibrary, accountsEnabled, owner]);
+  useEffect(() => startLibraryUpdates(!!(accountsEnabled && owner)), [accountsEnabled, owner]);
 
   // Check yt-dlp shortly after start and say so once if something needs doing (not on Android: no yt-dlp there).
   useEffect(() => {
-    if (!capabilities.engineSettings || (session.enabled && session.user?.role !== "admin")) return;
+    if (!capabilities.engineSettings || (accountsEnabled && !admin)) return;
     const t = setTimeout(async () => {
       await loadSystem();
       const info = useSystem.getState().info;
@@ -91,7 +95,7 @@ function OnlineApp() {
       }
     }, 1500);
     return () => clearTimeout(t);
-  }, [loadSystem]);
+  }, [loadSystem, accountsEnabled, admin]);
 
   const sheetOpen = !isMd && location.hash === SHEET_HASH;
   const closeSheet = () => {
@@ -158,7 +162,7 @@ function OnlineApp() {
       <TrackMenu />
       <AddToPlaylistDialog />
       <ShortcutsDialog />
-      <SettingsDialog />
+      <SettingsHost />
       <Toasts />
     </div>
   );

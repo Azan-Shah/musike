@@ -4,7 +4,7 @@ import { getT } from "../i18n";
 import { useOffline, type DownloadProgress } from "../stores/offline";
 import { useSession } from "../stores/session";
 import type { Library, Playlist, Track } from "./types";
-import { BUDGETS, MAX_AUDIO, MIB, allowOfflineTrack, offlineSettings, offlineSummary, readOfflineLibrary, saveOfflineLibrary, purgeOfflineOwner, offlineAudioEntry, readOfflineAudio, removeOfflineTrack, removeOfflinePin, saveOfflineAudio, touchOfflineAudio, trimOfflineAudio, writeOfflinePin } from "./offlineStore";
+import { BUDGETS, MAX_AUDIO, MIB, allowOfflineTrack, offlineIdentity, offlineSettings, offlineSummary, readOfflineLibrary, saveOfflineLibrary, purgeOfflineOwner, offlineAudioEntry, readOfflineAudio, removeOfflineTrack, removeOfflinePin, saveOfflineAudio, touchOfflineAudio, trimOfflineAudio, writeOfflinePin } from "./offlineStore";
 
 const OWNER = "musike:offline-owner";
 export const offlineOwner = () => { try { return sessionStorage.getItem("musike:user") || null; } catch { return null; } };
@@ -58,8 +58,8 @@ export async function rememberOfflineAccount(id: string, name: string, normaliza
 export async function cachedOfflineAccount() {
   try {
     const owner = localStorage.getItem(OWNER); if (!owner) return null;
-    const { settings, entries } = await offlineSummary(owner);
-    if (!settings.enabled && !entries.length) return null;
+    const settings = await offlineIdentity(owner);
+    if (!settings) return null;
     return { id: owner, normalization: normalizationOf(settings.normalization), name: settings.name, phone: "", role: "user" as const, status: "active" };
   } catch { return null; }
 }

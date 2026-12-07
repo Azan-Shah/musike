@@ -1,3 +1,11 @@
+# Current delivery — 7 December 2026
+
+Extract `Musike_Remediation_Build_20261207.zip` into a fresh staging directory. It contains the source, matched `server/dist/server.mjs` and `web/dist/`, and a SHA-256 inventory. Use the matched server and web pair together. The checked toolchain was Node **22.23.5** and pnpm **10.14.0**. The release uses the existing SQLite schema, owner JSON and IndexedDB v2 records.
+
+Stage with a copy of your data and the matching instance secret. Keep your existing environment, media tool settings, cache mount and tunnel rules. The authenticated Library event stream uses `text/event-stream`, `Cache-Control: no-store`, and `X-Accel-Buffering: no`. Verify through the intended origin and proxy. The health and anonymous Library checks should continue to reflect the configured auth mode.
+
+For rollback, stop the new process and start the previous matched server and PWA pair with the same supported data format and original operator configuration. Validate the previous pair with a copied staging dataset before promoting. When adjusting cache size, budget separately for temporary HD download and merge workspace. Over-budget completed HD renditions return a retryable response. The media-argument settings retain the existing administrator trust model and require operator review of configured arguments.
+
 # Current delivery — 2 December 2026
 
 Extract `Musike_Remediation_Build_20261202.zip` into a fresh directory. It contains the complete source, matched `server/dist/server.mjs` and `web/dist/`, and a `RELEASE-SHA256.json` inventory. The older manifest and patch files document their original releases. Use the included matched build or rebuild both applications from these sources.

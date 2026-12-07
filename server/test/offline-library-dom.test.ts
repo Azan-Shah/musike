@@ -12,7 +12,7 @@ test("offline browsing, online downloads, and lazy collection playback preserve 
   const track = (n: number) => ({ id: String(n).padStart(11, "0"), title: `Fixture ${n}`, artist: "Fixture", thumb: "", art: "", duration: 20, kind: "song" });
   const h: any = { tracks: [track(1), track(2)], played: [], downloads: [], writes: [], notices: [] };
   h.playlists = Array.from({ length: 75 }, (_, i) => ({ id: `fixture-list-${i + 1}`, name: `Whole playlist ${i + 1}`, tracks: h.tracks }));
-  h.collection = { id: "remote-playlist", name: "Large collection", tracks: Array.from({ length: 125 }, (_, i) => track(i + 1)), createdAt: 1, updatedAt: 1 };
+  h.collection = { id: "remote-playlist", name: "Large collection", tracks: Array.from({ length: 300 }, (_, i) => i === 283 ? { ...track(i + 1), album: "Unique Lunar Album" } : track(i + 1)), createdAt: 1, updatedAt: 1 };
   h.detailReads = [];
   const dom = new JSDOM('<div id="root"></div>', { url: "https://fixture.invalid/library" });
   const globals = { __domHarness: h, window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
@@ -74,9 +74,26 @@ test("offline browsing, online downloads, and lazy collection playback preserve 
     dom.window.document.querySelector<HTMLButtonElement>('button[aria-label="Next"]')!.click();
     for (let i = 0; i < 20 && !playButton("Fixture 117"); i++) await new Promise(resolve => setImmediate(resolve));
     playButton("Fixture 117").click();
-    assert.equal(h.played.at(-1).tracks.length, 125);
+    assert.equal(h.played.at(-1).tracks.length, 300);
     assert.equal(h.played.at(-1).index, 116);
     assert.equal(h.played.at(-1).tracks[116].id, track(117).id);
+    const playlistSearch = dom.window.document.querySelector<HTMLInputElement>('input[aria-label="Search in playlist"]')!;
+    setInputValue.call(playlistSearch, "  LUNAR  ");
+    playlistSearch.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    for (let i = 0; i < 20 && !playButton("Fixture 284"); i++) await new Promise(resolve => setImmediate(resolve));
+    assert.ok(playButton("Fixture 284"));
+    assert.equal(playButton("Fixture 117"), undefined);
+    playButton("Fixture 284").click();
+    assert.equal(h.played.at(-1).tracks.length, 300);
+    assert.equal(h.played.at(-1).index, 283);
+    setInputValue.call(playlistSearch, "missing title 765");
+    playlistSearch.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(dom.window.document.body.textContent ?? "", /No songs match your search/);
+    dom.window.document.querySelector<HTMLButtonElement>('button[aria-label="Clear playlist search"]')!.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(playlistSearch.value, "");
+
   } finally {
     unmount?.(); dom.window.close();
     for (const [key, value] of previous) if (value) Object.defineProperty(globalThis, key, value); else delete (globalThis as any)[key];

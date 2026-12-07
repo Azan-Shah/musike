@@ -1,4 +1,4 @@
-import { backupBodyLimit, previewLibraryBackup } from "../../../server/src/library.js";
+import { backupBodyLimit, backupVersion, previewLibraryBackup } from "../../../server/src/library.js";
 import { getLang, getT, isLang, useI18n } from "../i18n";
 import { usePlayer } from "../player/player";
 import { cleanAppearance, currentAppearance, useAppearance, type Appearance } from "../stores/appearance";
@@ -13,7 +13,7 @@ import type { Library } from "./types";
  */
 export interface Backup {
   format: "musike-backup";
-  version: 1;
+  version: typeof backupVersion;
   exportedAt: string;
   app: string;
   library: Library;
@@ -33,7 +33,7 @@ export async function createBackup(): Promise<Backup> {
   const p = usePlayer.getState();
   return {
     format: "musike-backup",
-    version: 1,
+    version: backupVersion,
     exportedAt: new Date().toISOString(),
     app: `Musike ${__APP_VERSION__}`,
     library: { favorites: library.favorites, playlists: library.playlists, history: library.history },
@@ -55,6 +55,7 @@ export function downloadBackup(backup: Backup): Promise<void> {
 }
 
 export async function readBackup(file: File): Promise<Backup> {
+  if (file.size > backupBodyLimit) throw new Error(getT().backup.tooLarge);
   let data: Partial<Backup>;
   try {
     data = JSON.parse(await file.text()) as Partial<Backup>;
@@ -62,7 +63,7 @@ export async function readBackup(file: File): Promise<Backup> {
     throw new Error(getT().backup.unreadable);
   }
   if (data?.format !== "musike-backup" || !data.library) throw new Error(getT().backup.notBackup);
-  if (typeof data.version !== "number" || data.version > 1) {
+  if (data.version !== backupVersion) {
     throw new Error(getT().backup.newer);
   }
   return data as Backup;

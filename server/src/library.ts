@@ -1,4 +1,4 @@
-import { summarizeLibrary } from "./librarySummary.js";
+import { summarizeLibrary, type LibraryChanges } from "./librarySummary.js";
 import { msg } from "./i18n.js";
 import { HttpError, VIDEO_ID, type Library, type Playlist, type Track, type Origin } from "./types.js";
 import { cleanArtist } from "./artistName.js";
@@ -6,6 +6,7 @@ import { cleanArtist } from "./artistName.js";
 // Storage-independent library operations; persistence is supplied by the server.
 
 const HISTORY_LIMIT = 60;
+export const backupVersion = 1 as const;
 export const backupBodyLimit = 25 * 1024 * 1024;
 
 export type BackupSkippedRow = {
@@ -18,7 +19,8 @@ export type BackupSkippedRow = {
 /** Where the library is kept: a server file or an authenticated owner-scoped database row. */
 export interface LibraryStorage {
   read(): Promise<string | null>;
-  write(json: string): Promise<void>;
+  write(json: string, serializationMs?: number): Promise<void>;
+  committed?(change: LibraryChanges): void;
 }
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
@@ -174,9 +176,27 @@ function edit<T>(apply: (lib: Library) => [Library, T]): Promise<T> {
             catch (error) { operation.reject(error); }
           }
           if (next !== current) {
-            await storage!.write(JSON.stringify(next));
+            const start = performance.now();
+            const json = JSON.stringify(next);
+            await storage!.write(json, performance.now() - start);
             state = next;
             readySummary = undefined;
+            if (storage!.committed && (next.favorites !== current.favorites || next.playlists !== current.playlists)) {
+              // A restore can preserve old timestamps, so use committed object identity.
+              const previous = new Map(current.playlists.map(playlist => [playlist.id, playlist]));
+              const changed: string[] = [];
+              for (const playlist of next.playlists) {
+                if (previous.get(playlist.id) !== playlist) changed.push(playlist.id);
+                previous.delete(playlist.id);
+              }
+              const all = changed.length + previous.size > 64;
+              if (all || changed.length || previous.size || next.favorites !== current.favorites) {
+                try {
+                  storage!.committed({ all, playlists: all ? [] : [...changed, ...previous.keys()],
+                    favorites: next.favorites !== current.favorites });
+                } catch { /* A failed notification must not reject the committed operation. */ }
+              }
+            }
           }
           for (const operation of valid) operation.complete();
         } catch (error) {

@@ -77,6 +77,9 @@ export const pt: Messages = {
   },
 
   collection: {
+    search: "Buscar na playlist",
+    clearSearch: "Limpar busca na playlist",
+    noMatches: "Nenhuma música corresponde à busca",
     labelPlaylist: "Playlist",
     labelFavorites: "Coleção",
     labelHistory: "Histórico",

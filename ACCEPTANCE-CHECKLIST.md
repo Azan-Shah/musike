@@ -1,3 +1,14 @@
+# Musike remediation acceptance — 7 December 2026
+
+- [x] Node 22.23.5 and pnpm 10.14.0. **208 tests passed**, both package type checks passed, and the server and Vite/Workbox PWA bundles were built.
+- [x] A 300-track collection fixture matches a song beyond the first 100 rows. It covers case-insensitive partial album match, empty results, clear and the selected track's full-list index. Headless Chromium over a local HTTPS fixture found track 284, kept an open search during a post-commit playlist update in two browser profiles, and requested the selected track.
+- [x] Authenticated Library streams send the update to two same-owner sessions. A different owner receives only its own update, and an admin disable closes the revoked owner's stream. A separate client-store fixture verified unaffected cached details and optimistic replay during refresh.
+- [x] A failed playback persistence leaves output ownership and command sequence available for retry. Compact position updates reject a mismatched queue revision. Existing fixtures cover a 1,020-track local queue, pause-confirmed transfer, stale takeover, BFCache restoration, repeat-one jam and hidden transitions.
+- [x] Import fixtures cover progress while a later provider request stalls, cancellation, destination and item checkpoint failures, exact resume results and two ordered appends for 31 new songs. Cache fixtures cover protected leases, concurrent unknown-length audio and over-budget HD cleanup. Concurrent admin patches preserve both edits.
+- [x] Bundled startup checked with auth on and off. The new build used an existing fixture SQLite database with identical schema and the previous matched build read the new playlist edit from a rollback copy.
+- [ ] Run with a copied production dataset and operator settings. Check LAN and Cloudflare SSE reconnect, PWA upgrade and asset cache, playlist/Favorites updates on signed-in devices, old credentials, playback start and seek, wake from standby, and confirm volume/normalization.
+- [ ] Run physical Samsung A07 and representative desktop/TV checks for installed PWA, locked-screen transitions, Bluetooth, offline pinned audio and return online. Stage live provider login/import, Google/YouTube History and Discord SDK checks if enabled.
+
 # Current release acceptance — 2 December 2026
 
 - [x] Pinned Node 22.23.5 and pnpm 10.14.0. Full suite **201 passed**, both type checks passed, matched Vite/Workbox PWA and standalone server bundles built.

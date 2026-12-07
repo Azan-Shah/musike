@@ -1,7 +1,7 @@
 import { useSession } from "../stores/session";
 import { useOffline } from "../stores/offline";
 import { OfflinePlaylistButton } from "../components/OfflineStorage";
-import { DotsThreeIcon, MagnifyingGlassIcon, PauseIcon, PencilSimpleIcon, PlayIcon, ShuffleIcon, TrashIcon } from "@phosphor-icons/react";
+import { DotsThreeIcon, MagnifyingGlassIcon, PauseIcon, PencilSimpleIcon, PlayIcon, ShuffleIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Cover, type CoverKind } from "../components/Cover";
@@ -50,7 +50,8 @@ export default function Collection({ kind, downloaded = false }: Props) {
   const queue = usePlayer((s) => s.queue);
   const active = usePlayer(s => s.status === "playing" || s.status === "loading");
   const [renaming, setRenaming] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<typeof playlist>();
+  const [deleting, setDeleting] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const t = useT();
   const [failed, setFailed] = useState<string>();
@@ -78,15 +79,15 @@ export default function Collection({ kind, downloaded = false }: Props) {
   const start = (items = playable) => { if (downloads) { usePlayer.getState().setPreferVideo(false); usePlayer.getState().setAutoRadio(false); } playList(items, 0); };
   const total = useMemo(() => tracks.reduce((sum, track) => sum + (track.duration || 0), 0), [tracks]);
 
-  if (!downloaded && (libraryStatus === "error" || (needsTracks && failed === detailKey))) {
+  if (!pendingDelete && !downloaded && (libraryStatus === "error" || (needsTracks && failed === detailKey))) {
     return <><PageHeader title={name} /><button type="button" className="button-secondary mx-4 mt-3"
       onClick={() => { if (libraryStatus === "error") void load(); else setRetry(retry + 1); }}>{t.common.retry}</button></>;
   }
-  if (!downloaded && (libraryStatus !== "ready" || needsTracks)) {
+  if (!pendingDelete && !downloaded && (libraryStatus !== "ready" || needsTracks)) {
     return <><PageHeader title={name} /><TrackListSkeleton /></>;
   }
 
-  if (kind === "playlist" && !summary) {
+  if (kind === "playlist" && !summary && !pendingDelete) {
     return (
       <>
         <PageHeader />
@@ -162,7 +163,12 @@ export default function Collection({ kind, downloaded = false }: Props) {
       {playlist && !offline && <section className="px-4 pb-4 md:px-6"><OfflinePlaylistButton playlist={playlist} /></section>}
       <div className="px-2 md:px-3">
         {tracks.length > 0 ? (
-          <TrackList downloads={downloads} tracks={tracks} playlistId={playlist?.id} listKey={downloaded ? "downloaded-audio" : `${kind}:${id ?? ""}`} showAlbum />
+          downloaded || kind === "history" ? (
+            <TrackList downloads={downloads} tracks={tracks} listKey={downloaded ? "downloaded-audio" : "history"} showAlbum />
+          ) : (
+            <SearchableCollection key={`${kind}:${id ?? ""}`} tracks={tracks} downloads={downloads}
+              playlistId={playlist?.id} listKey={`${kind}:${id ?? ""}`} />
+          )
         ) : (
           <EmptyState
             icon={<MagnifyingGlassIcon size={28} />}
@@ -201,7 +207,7 @@ export default function Collection({ kind, downloaded = false }: Props) {
                 type="button"
                 onClick={() => {
                   setMoreOpen(false);
-                  setConfirmDelete(true);
+                  setPendingDelete(playlist);
                 }}
                 className="flex items-center gap-3 rounded-xl px-3 py-3 text-left text-danger hover:bg-surface-3"
               >
@@ -222,20 +228,28 @@ export default function Collection({ kind, downloaded = false }: Props) {
             }}
           />
 
-          <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title={t.collection.deleteTitle}>
+        </>
+      )}
+      {pendingDelete && (
+          <Modal open onClose={() => { if (!deleting) setPendingDelete(undefined); }} title={t.collection.deleteTitle}>
             <p className="text-sm text-fg-2">
-              {t.collection.deleteBody(playlist.name, playlist.tracks.length)}
+              {t.collection.deleteBody(pendingDelete.name, pendingDelete.tracks.length)}
             </p>
             <div className="mt-5 flex justify-end gap-2">
-              <button type="button" onClick={() => setConfirmDelete(false)} className="h-11 rounded-full px-5 text-sm font-medium text-fg-2 hover:text-fg">
+              <button type="button" disabled={deleting} onClick={() => setPendingDelete(undefined)} className="h-11 rounded-full px-5 text-sm font-medium text-fg-2 hover:text-fg">
                 {t.common.cancel}
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setConfirmDelete(false);
-                  void deletePlaylist(playlist.id);
-                  navigate(paths.library);
+                disabled={deleting}
+                onClick={async () => {
+                  setDeleting(true);
+                  try {
+                    if (await deletePlaylist(pendingDelete.id)) {
+                      setPendingDelete(undefined);
+                      navigate(paths.library);
+                    }
+                  } finally { setDeleting(false); }
                 }}
                 className="h-11 rounded-full bg-danger px-6 text-sm font-semibold text-white"
               >
@@ -243,8 +257,32 @@ export default function Collection({ kind, downloaded = false }: Props) {
               </button>
             </div>
           </Modal>
-        </>
       )}
     </div>
   );
+}
+
+
+function SearchableCollection({ tracks, downloads, playlistId, listKey }: {
+  tracks: Track[]; downloads: boolean; playlistId?: string; listKey: string;
+}) {
+  const t = useT();
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLocaleLowerCase();
+  const searchPage = useMemo(() => ({ term }), [term]);
+  const matches = useMemo(() => term ? tracks.filter(track =>
+    [track.title, track.artist, track.album].some(value => value?.toLocaleLowerCase().includes(term))) : tracks, [tracks, term]);
+
+  return <>
+    <div role="search" className="mx-2 mb-3 flex items-center gap-2 rounded-full bg-surface-2 px-3 ring-1 ring-line md:max-w-sm">
+      <MagnifyingGlassIcon size={18} aria-hidden className="shrink-0 text-fg-2" />
+      <input type="search" aria-label={t.collection.search} placeholder={t.collection.search}
+        className="h-11 min-w-0 flex-1 bg-transparent text-sm text-fg placeholder:text-fg-3"
+        value={query} onChange={event => setQuery(event.currentTarget.value)} />
+      {query && <IconButton label={t.collection.clearSearch} size="sm" onClick={() => setQuery("")}><XIcon size={16} /></IconButton>}
+    </div>
+    {matches.length === 0 ? <p className="px-4 py-5 text-sm text-fg-2" role="status">{t.collection.noMatches}</p> :
+      <TrackList downloads={downloads} tracks={matches} context={tracks} playlistId={playlistId}
+        listKey={term ? searchPage : listKey} showAlbum />}
+  </>;
 }

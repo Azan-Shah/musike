@@ -1,10 +1,11 @@
+import { playbackStage } from "./playbackDiagnostics.js";
 import { randomUUID } from "node:crypto";
 import type { Accounts } from "./accounts.js";
 import { fail } from "./accounts.js";
 import { sanitizeTrack } from "./library.js";
 import type { Track } from "./types.js";
 
-export interface QueueWindow { revision: string; offset: number; }
+export interface QueueWindow { revision: string; offset: number; context?: string; }
 export interface PlaybackSnapshot {
   queue: Track[]; original: Track[] | null; index: number; position: number; duration: number;
   status: "idle" | "loading" | "playing" | "paused" | "error"; shuffle: boolean; repeat: "off" | "all" | "one"; autoRadio: boolean; queueWindow?: QueueWindow;
@@ -12,11 +13,13 @@ export interface PlaybackSnapshot {
 export interface PlaybackCommand { id: string; action: string; args: unknown[]; at: number; queueRevision?: string; }
 export interface SyncView {
   deviceId: string; active: string | null; epoch: number; revision: number; updatedAt: number; snapshot: PlaybackSnapshot;
+  positionUpdates?: true;
   takeoverAvailable: boolean; devices: { id: string; name: string; online: boolean }[]; command: PlaybackCommand | null; transfer: string | null;
 }
 type Device = { id: string; session: string; instance?: string; name: string; seen: number; bucketAt: number; count: number; listeners: Set<(view: SyncView) => void> };
-type Room = { active: string | null; epoch: number; revision: number; updatedAt: number; snapshot: PlaybackSnapshot;
-  devices: Map<string, Device>; commands: PlaybackCommand[]; transfer: string | null; transferAt: number; seq: number; savedAt: number; };
+type RoomState = { active: string | null; epoch: number; revision: number; updatedAt: number; snapshot: PlaybackSnapshot;
+  commands: PlaybackCommand[]; transfer: string | null; transferAt: number; seq: number; savedAt: number; };
+type Room = { state: RoomState; devices: Map<string, Device>; saving?: boolean };
 /** The last accepted reference is reused for position-only snapshots. */
 const queueJson = new WeakMap<Track[], string>();
 function queueContents(queue: Track[]) {
@@ -39,11 +42,12 @@ export function cleanSnapshot(value: unknown): PlaybackSnapshot {
   const queue = tracks(s.queue); const original = s.original === null ? null : tracks(s.original);
   if (s.index < 0 || s.index >= Math.max(1, queue.length)) throw fail(400, "Invalid playback index");
   const window = s.queueWindow;
-  if (window !== undefined && (!window || !validRevision(window.revision) || !Number.isSafeInteger(window.offset) || window.offset < 0)) {
+  if (window !== undefined && (!window || !validRevision(window.revision) || !Number.isSafeInteger(window.offset) || window.offset < 0 ||
+    (window.context !== undefined && !validRevision(window.context)))) {
     throw fail(400, "Invalid playback queue window");
   }
   return { queue, original, index: s.index, position: s.position, duration: s.duration, status: s.status, shuffle: s.shuffle,
-    repeat: s.repeat, autoRadio: s.autoRadio, ...(window && { queueWindow: { revision: window.revision, offset: window.offset } }) };
+    repeat: s.repeat, autoRadio: s.autoRadio, ...(window && { queueWindow: { revision: window.revision, offset: window.offset, ...(window.context && { context: window.context }) } }) };
 }
 export function cleanCommand(action: unknown, args: unknown): { action: string; args: unknown[] } {
   if (typeof action !== "string" || !Array.isArray(args)) throw fail(400, "Invalid playback command");
@@ -69,69 +73,82 @@ export class PlaybackSync {
   private live(d?: Device) { return !!d && this.now() - d.seen < 45000; }
   /** A stale output remains fenced until the user explicitly takes over. SSE writes prove no client activity. */
   private async reconcile(user: string, room: Room) {
-    let changed = false;
-    for (const [id, d] of room.devices) if (id !== room.active && this.now() - d.seen > 180000 && !d.listeners.size) { room.devices.delete(id); changed = true; }
-    if (room.transfer && this.now() - room.transferAt > 10000) { room.transfer = null; changed = true; }
-    if (changed) await this.changed(user, room, true);
+    const { state } = room;
+    for (const [id, device] of room.devices) {
+      if (id !== state.active && this.now() - device.seen > 180000 && !device.listeners.size) room.devices.delete(id);
+    }
+    if (state.transfer && this.now() - state.transferAt > 10000) {
+      await this.changed(user, room, { ...state, transfer: null });
+    }
   }
   private async room(user: string): Promise<Room> {
     let room = this.rooms.get(user); if (room) return room;
     for (const [owner, old] of this.rooms) {
-      if (![...old.devices.values()].some((d) => d.listeners.size || this.now() - d.seen < 180000)) this.rooms.delete(owner);
+      if (!old.saving && ![...old.devices.values()].some((d) => d.listeners.size || this.now() - d.seen < 180000)) this.rooms.delete(owner);
     }
     if (this.stopped || this.rooms.size >= 128) throw fail(503, "Playback synchronization is busy");
     const row = await this.accounts.db.get("SELECT json FROM playback_state WHERE user_id=?", [user]);
     const saved = row ? JSON.parse(row.json) : null;
-    room = { active: saved?.active ?? null, epoch: (saved?.epoch ?? 0) + 1, revision: saved?.revision ?? 0, updatedAt: this.now(),
-      snapshot: saved ? { ...cleanSnapshot(saved.snapshot), status: "paused" } : empty(), devices: new Map(), commands: [], transfer: null, transferAt: 0, seq: 0, savedAt: 0 };
+    room = { devices: new Map(), state: { active: saved?.active ?? null, epoch: (saved?.epoch ?? 0) + 1, revision: saved?.revision ?? 0, updatedAt: this.now(),
+      snapshot: saved ? { ...cleanSnapshot(saved.snapshot), status: "paused" } : empty(), commands: [], transfer: null, transferAt: 0, seq: 0, savedAt: 0 } };
     this.rooms.set(user, room); return room;
   }
   private view(room: Room, id: string): SyncView {
-    return { deviceId: id, active: room.active, epoch: room.epoch, revision: room.revision, updatedAt: room.updatedAt, snapshot: room.snapshot,
-      takeoverAvailable: !!room.active && !this.live(room.devices.get(room.active)), devices: [...room.devices.values()].map((d) => ({ id: d.id, name: d.name, online: this.live(d) })),
-      command: room.active === id && room.commands[0] && this.now() - room.commands[0].at < 15000 ? room.commands[0] : null, transfer: room.transfer };
+    const { active, epoch, revision, updatedAt, snapshot, commands, transfer } = room.state;
+    const command = active === id && commands[0] && this.now() - commands[0].at < 15000 ? commands[0] : null;
+    return { deviceId: id, active, epoch, revision, updatedAt, snapshot, command, transfer, positionUpdates: true,
+      takeoverAvailable: !!active && !this.live(room.devices.get(active)),
+      devices: [...room.devices.values()].map((device) => ({ id: device.id, name: device.name, online: this.live(device) })) };
   }
-  private enqueueResume(room: Room, play = true) {
-    if (room.snapshot.queue.length) room.commands.push({ id: randomUUID(), action: "resume", args: play ? [] : [false], at: this.now() });
+  private enqueueResume(state: RoomState, play = true) {
+    if (state.snapshot.queue.length) state.commands.push({ id: randomUUID(), action: "resume", args: play ? [] : [false], at: this.now() });
   }
-  private async save(user: string, room: Room) {
+  private async save(user: string, state: RoomState) {
+    const { active, epoch, revision, snapshot } = state;
     await this.accounts.db.run("INSERT INTO playback_state(user_id,json,updated_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET json=excluded.json,updated_at=excluded.updated_at",
-      [user, JSON.stringify({ active: room.active, epoch: room.epoch, revision: room.revision, snapshot: room.snapshot }), this.now()]);
-    room.savedAt = this.now();
+      [user, JSON.stringify({ active, epoch, revision, snapshot }), this.now()]);
+    state.savedAt = this.now();
   }
-  private async changed(user: string, room: Room, durable = true, notify = true) {
-    room.revision++; room.updatedAt = this.now();
-    if (durable || this.now() - room.savedAt >= 5000) await this.save(user, room);
-    for (const d of room.devices.values()) for (const send of d.listeners) send(this.view(room, d.id));
-    if (notify && room.active && this.now() - (room.devices.get(room.active)?.seen ?? 0) < 45000) this.onChange?.(user, room.snapshot);
+  private async changed(user: string, room: Room, next: RoomState, durable = true, notify = true, beforePublish?: () => void) {
+    next.revision++;
+    next.updatedAt = this.now();
+    if (durable || this.now() - next.savedAt >= 5000) {
+      room.saving = true;
+      try { await this.save(user, next); }
+      finally { room.saving = false; }
+    }
+    room.state = next;
+    beforePublish?.();
+    for (const device of room.devices.values()) for (const send of device.listeners) send(this.view(room, device.id));
+    if (notify && next.active && this.live(room.devices.get(next.active))) this.onChange?.(user, next.snapshot);
   }
   async register(user: string, session: string, clientId: unknown, name: unknown, instance?: unknown, restore?: unknown) {
     if (typeof clientId !== "string" || !/^[\w-]{8,80}$/.test(clientId)) throw fail(400, "Invalid client identity");
     if (instance !== undefined && (typeof instance !== "string" || !/^[\w-]{8,80}$/.test(instance))) throw fail(400, "Invalid document identity");
     return this.accounts.lock(`playback:${user}`, async () => {
       const room = await this.room(user); await this.reconcile(user, room); const id = this.accounts.box.hash(`${user}:${clientId}`);
-      for (const [key, d] of room.devices) if (key !== room.active && !d.listeners.size && this.now() - d.seen > 180000) room.devices.delete(key);
-      let device = room.devices.get(id);
-      if (!device) {
-        if (room.devices.size >= 8) throw fail(429, "Too many playback devices");
-        device = { id, session, name: typeof name === "string" ? name.replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 40) || "Browser" : "Browser", seen: this.now(), bucketAt: this.now(), count: 0, listeners: new Set() };
-        room.devices.set(id, device);
-      }
-      const replaced = typeof instance === "string" && device.instance !== instance;
-      device.session = session; device.seen = this.now();
-      if (typeof instance === "string" && /^[\w-]{8,80}$/.test(instance)) device.instance = instance;
-      if (typeof name === "string") device.name = name.replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 40) || "Browser";
-      // A refresh keeps the installation row, but starts a new epoch. Never restore an old grant over another installation.
-      if (replaced && room.active === id) {
+      const state = room.state;
+      const device = room.devices.get(id);
+      if (!device && room.devices.size >= 8) throw fail(429, "Too many playback devices");
+      const registered: Device = device ?? { id, session, name: "Browser", seen: this.now(), bucketAt: this.now(), count: 0, listeners: new Set() };
+      const updateDevice = () => {
+        registered.session = session;
+        registered.seen = this.now();
+        if (typeof instance === "string") registered.instance = instance;
+        if (typeof name === "string") registered.name = name.replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 40) || "Browser";
+        room.devices.set(id, registered);
+      };
+      // A document replacement keeps the installation, but starts a new epoch.
+      if (typeof instance === "string" && device?.instance !== instance && state.active === id) {
         const hint = restore as { epoch?: unknown; position?: unknown; play?: unknown } | undefined;
-        const sameGrant = hint?.epoch === room.epoch && finite(hint.position, 604800) && typeof hint.play === "boolean";
-        const play = sameGrant ? hint?.play === true : ["playing", "loading"].includes(room.snapshot.status);
-        const position = sameGrant ? hint!.position as number : room.snapshot.position;
-        room.epoch++; room.seq = 0; room.transfer = null; room.commands = [];
-        room.snapshot = { ...room.snapshot, position, status: "paused" };
-        this.enqueueResume(room, play);
-        await this.changed(user, room);
-      }
+        const sameGrant = hint?.epoch === state.epoch && finite(hint.position, 604800) && typeof hint.play === "boolean";
+        const play = sameGrant ? hint?.play === true : ["playing", "loading"].includes(state.snapshot.status);
+        const position = sameGrant ? hint!.position as number : state.snapshot.position;
+        const next: RoomState = { ...state, epoch: state.epoch + 1, seq: 0, transfer: null, commands: [],
+          snapshot: { ...state.snapshot, position, status: "paused" } };
+        this.enqueueResume(next, play);
+        await this.changed(user, room, next, true, true, updateDevice);
+      } else updateDevice();
       return this.view(room, id);
     });
   }
@@ -166,85 +183,104 @@ export class PlaybackSync {
       if (this.now() - device.bucketAt >= 60000) { device.bucketAt = this.now(); device.count = 0; }
       if (++device.count > 120) throw fail(429, "Playback command rate limit reached");
       if (input.type === "ping") return this.view(room, id);
+      const next: RoomState = { ...room.state, commands: [...room.state.commands] };
       if (input.type === "claim") {
-        if (input.forLocalStart === true && room.active) return this.view(room, id);
+        if (input.forLocalStart === true && next.active) return this.view(room, id);
         // A pending transfer whose old device never acknowledged blocks claims and
         // commands with 409s forever (retries used to reset its clock). Expire it so
         // a fresh claim can start over instead of surfacing "Take over" for a
         // handshake that already failed.
-        if (room.transfer && this.now() - room.transferAt > 10000) { room.transfer = null; }
-        if (room.active && room.active !== id && !this.live(room.devices.get(room.active))) {
+        if (next.active && next.active !== id && !this.live(room.devices.get(next.active))) {
           if (input.takeover !== true) throw fail(409, "Previous output is unreachable. Use Take over playback.");
-          room.active = id; room.snapshot = { ...room.snapshot, status: "paused" }; room.epoch++; room.seq = 0; room.commands = []; room.transfer = null;
-          this.enqueueResume(room);
-          await this.changed(user, room); return this.view(room, id);
+          next.active = id; next.snapshot = { ...next.snapshot, status: "paused" }; next.epoch++; next.seq = 0; next.commands = []; next.transfer = null;
+          this.enqueueResume(next);
+          await this.changed(user, room, next); return this.view(room, id);
         }
-        if (room.transfer && room.transfer !== id) throw fail(409, "Another playback transfer is pending");
-        if (room.active && room.active !== id) {
+        if (next.transfer && next.transfer !== id) throw fail(409, "Another playback transfer is pending");
+        if (next.active && next.active !== id) {
           // Re-claiming an already-pending transfer must NOT reset its clock, or the
           // expiry above can never fire while the old device ignores the handshake.
-          if (room.transfer !== id) { room.transfer = id; room.transferAt = this.now(); } // The old device must actually pause and acknowledge before a grant.
-        } else if (!room.active) {
+          if (next.transfer !== id) { next.transfer = id; next.transferAt = this.now(); } // The old device must actually pause and acknowledge before a grant.
+        } else if (!next.active) {
           // A refresh may reclaim its own just-released grant. It never transfers another output.
-          if (input.restorePlay !== undefined && (typeof input.restorePlay !== "boolean" || input.restoreEpoch !== room.epoch - 1)) {
+          if (input.restorePlay !== undefined && (typeof input.restorePlay !== "boolean" || input.restoreEpoch !== next.epoch - 1)) {
             throw fail(409, "Playback output changed");
           }
-          room.active = id; room.epoch++; room.seq = 0;
-          if (input.forLocalStart !== true) this.enqueueResume(room, input.restorePlay !== false);
+          next.active = id; next.epoch++; next.seq = 0;
+          if (input.forLocalStart !== true) this.enqueueResume(next, input.restorePlay !== false);
         }
-        await this.changed(user, room); return this.view(room, id);
+        await this.changed(user, room, next); return this.view(room, id);
+      }
+      if (input.type === "position") {
+        if (next.active !== id || input.epoch !== next.epoch) throw fail(409, "Playback device no longer owns output");
+        if (!Number.isSafeInteger(input.seq) || (input.seq as number) <= next.seq) throw fail(409, "Stale playback update");
+        if (next.transfer || !next.snapshot.queueWindow || input.queueRevision !== next.snapshot.queueWindow.revision) throw fail(409, "Playback queue changed");
+        if (!finite(input.position, 604800) || !finite(input.duration, 604800)) throw fail(400, "Invalid playback state");
+        next.seq = input.seq as number;
+        next.snapshot = { ...next.snapshot, position: input.position as number, duration: input.duration as number };
+        await this.changed(user, room, next, false);
+        return this.view(room, id);
       }
       if (input.type === "snapshot") {
-        if (room.active !== id || input.epoch !== room.epoch) throw fail(409, "Playback device no longer owns output");
-        if (!Number.isSafeInteger(input.seq) || (input.seq as number) <= room.seq) throw fail(409, "Stale playback update");
-        const snapshot = cleanSnapshot(input.release === true ? { ...room.snapshot, position: (input.snapshot as { position?: unknown })?.position, status: "paused" } : input.snapshot); room.seq = input.seq as number;
-        const queueChanged = queueContents(snapshot.queue) !== queueContents(room.snapshot.queue);
-        if (!queueChanged) snapshot.queue = room.snapshot.queue;
-        const statusChanged = snapshot.status !== room.snapshot.status;
-        room.snapshot = snapshot;
-        if (input.ack && room.commands[0]?.id === input.ack) room.commands.shift();
-        if ((input.pausedForTransfer === true || input.release === true) && room.transfer && ["paused", "idle"].includes(snapshot.status)) {
-          room.active = room.transfer; room.transfer = null; room.epoch++; room.seq = 0; room.commands = [];
-          room.commands.push({ id: randomUUID(), action: "resume", args: [], at: this.now() });
+        playbackStage("sync.snapshot", { items: Array.isArray((input.snapshot as PlaybackSnapshot | undefined)?.queue) ?
+          (input.snapshot as PlaybackSnapshot).queue.length : 0 });
+        if (next.active !== id || input.epoch !== next.epoch) throw fail(409, "Playback device no longer owns output");
+        if (!Number.isSafeInteger(input.seq) || (input.seq as number) <= next.seq) throw fail(409, "Stale playback update");
+        const snapshot = cleanSnapshot(input.release === true ? { ...next.snapshot, position: (input.snapshot as { position?: unknown })?.position, status: "paused" } : input.snapshot); next.seq = input.seq as number;
+        const queueChanged = queueContents(snapshot.queue) !== queueContents(next.snapshot.queue);
+        if (!queueChanged) snapshot.queue = next.snapshot.queue;
+        const statusChanged = snapshot.status !== next.snapshot.status;
+        next.snapshot = snapshot;
+        if (input.ack && next.commands[0]?.id === input.ack) next.commands.shift();
+        if ((input.pausedForTransfer === true || input.release === true) && next.transfer && ["paused", "idle"].includes(snapshot.status)) {
+          next.active = next.transfer; next.transfer = null; next.epoch++; next.seq = 0; next.commands = [];
+          next.commands.push({ id: randomUUID(), action: "resume", args: [], at: this.now() });
         } else if (input.release === true && ["paused", "idle"].includes(snapshot.status)) {
-          room.active = null; room.epoch++; room.seq = 0; room.commands = [];
+          next.active = null; next.epoch++; next.seq = 0; next.commands = [];
         }
-        await this.changed(user, room, queueChanged || statusChanged || input.pausedForTransfer === true || input.release === true || !!input.ack);
+        await this.changed(user, room, next, queueChanged || statusChanged || input.pausedForTransfer === true || input.release === true || !!input.ack);
         return this.view(room, id);
       }
       if (input.type === "command") {
         const command = cleanCommand(input.action, input.args);
         const positional = command.action === "jumpTo" || command.action === "removeAt";
-        const queueRevision = positional ? room.snapshot.queueWindow?.revision : undefined;
+        const queueRevision = positional ? next.snapshot.queueWindow?.revision : undefined;
         if (positional && input.queueRevision !== undefined && input.queueRevision !== queueRevision) throw fail(409, "Playback queue changed");
-        if (room.transfer) throw fail(409, "Wait for playback transfer");
-        if (room.active && this.now() - (room.devices.get(room.active)?.seen ?? 0) >= 45000) throw fail(409, "The active device is offline");
-        room.commands = room.commands.filter((c) => this.now() - c.at < 15000);
-        if (!room.active) { room.active = id; room.epoch++; room.seq = 0; }
-        if (room.commands.length >= 20) throw fail(429, "Too many playback commands");
-        room.commands.push({ ...command, ...(queueRevision && { queueRevision }), id: randomUUID(), at: this.now() });
-        await this.changed(user, room); return this.view(room, id);
+        if (next.transfer) throw fail(409, "Wait for playback transfer");
+        if (next.active && this.now() - (room.devices.get(next.active)?.seen ?? 0) >= 45000) throw fail(409, "The active device is offline");
+        next.commands = next.commands.filter((c) => this.now() - c.at < 15000);
+        if (!next.active) { next.active = id; next.epoch++; next.seq = 0; }
+        if (next.commands.length >= 20) throw fail(429, "Too many playback commands");
+        next.commands.push({ ...command, ...(queueRevision && { queueRevision }), id: randomUUID(), at: this.now() });
+        await this.changed(user, room, next); return this.view(room, id);
       }
       throw fail(400, "Invalid synchronization action");
     });
   }
-  hasPendingJam(user: string) { return this.rooms.get(user)?.commands.some(c => c.action === "jam" || c.action === "resume") ?? false; }
+  hasPendingJam(user: string) { return this.rooms.get(user)?.state.commands.some(c => c.action === "jam" || c.action === "resume") ?? false; }
   async applyJam(user: string, snapshot: PlaybackSnapshot) {
     return this.accounts.lock(`playback:${user}`, async () => {
-      const room = await this.room(user); room.snapshot = cleanSnapshot(snapshot);
-      room.commands = room.active ? [{ id: randomUUID(), action: "jam", args: [room.snapshot], at: this.now() }] : [];
-      await this.changed(user, room, true, false);
+      const room = await this.room(user);
+      const clean = cleanSnapshot(snapshot);
+      const previous = room.state.snapshot;
+      if (clean.queueWindow && clean.queueWindow.revision === previous.queueWindow?.revision &&
+          queueContents(clean.queue) !== queueContents(previous.queue)) {
+        clean.queueWindow = { ...clean.queueWindow, revision: randomUUID() };
+      }
+      const commands = room.state.active ? [{ id: randomUUID(), action: "jam", args: [clean], at: this.now() }] : [];
+      await this.changed(user, room, { ...room.state, snapshot: clean, commands }, true, false);
     });
   }
   current(user: string) {
     const room = this.rooms.get(user); if (!room) return null;
-    const device = room.active ? room.devices.get(room.active) : null;
-    return { outputOnline: this.live(device ?? undefined), track: room.snapshot.queue[room.snapshot.index] ?? null, status: this.live(device ?? undefined) ? room.snapshot.status : "paused", device: device?.name ?? null, online: [...room.devices.values()].some(d => this.live(d)) };
+    const { active, snapshot } = room.state;
+    const device = active ? room.devices.get(active) : null;
+    return { outputOnline: this.live(device ?? undefined), track: snapshot.queue[snapshot.index] ?? null, status: this.live(device ?? undefined) ? snapshot.status : "paused", device: device?.name ?? null, online: [...room.devices.values()].some(d => this.live(d)) };
   }
-  async dropUser(user: string) { this.rooms.delete(user); }
+  async dropUser(user: string) { await this.accounts.lock(`playback:${user}`, async () => { this.rooms.delete(user); }); }
   async close() {
     this.stopped = true;
-    for (const [user, room] of this.rooms) await this.accounts.lock(`playback:${user}`, () => this.save(user, room));
+    for (const [user, room] of this.rooms) await this.accounts.lock(`playback:${user}`, () => this.save(user, room.state));
     this.rooms.clear();
   }
 }

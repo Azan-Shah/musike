@@ -1,6 +1,6 @@
-# Musike 25 November 2026 release
+# Musike remediation release · 7 December 2026
 
-This source repository targets Node 22 and pnpm 10.14.0. The separately packaged release contains the source, compiled server and PWA, and the Git bundle for Hermes. See [the Hermes handoff](HERMES_DEPLOYMENT_HANDOFF_20261125.md) for verification, push, demo acceptance and rollback.
+This source repository targets Node 22 and pnpm 10.14.0. This release contains the complete source and matched compiled server/PWA. See [deployment notes](DEPLOYMENT-NOTES.md) and [acceptance checks](ACCEPTANCE-CHECKLIST.md) for staging and rollback.
 
 ## Build from source
 

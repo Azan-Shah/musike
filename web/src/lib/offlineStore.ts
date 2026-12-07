@@ -47,10 +47,18 @@ export async function offlineSummary(owner: string): Promise<OfflineSummary> {
     return { settings: settings ?? defaults(owner), entries: entries.sort((a, b) => b.played - a.played), pins, bytes: entries.reduce((n, e) => n + e.bytes, 0) };
   });
 }
+export async function offlineIdentity(owner: string) {
+  return transaction(["settings", "audio"], "readonly", async tx => {
+    const settings = await request<OfflineSettings | undefined>(tx.objectStore("settings").get(owner));
+    if (settings?.enabled) return settings;
+    const hasAudio = await request(tx.objectStore("audio").index("owner").getKey(IDBKeyRange.only(owner)));
+    return hasAudio ? settings ?? defaults(owner) : null;
+  });
+}
 export async function offlineSettings(owner: string, patch?: Partial<Omit<OfflineSettings, "owner">>) {
   return transaction(["settings"], patch ? "readwrite" : "readonly", async tx => {
     const store = tx.objectStore("settings"); const previous: OfflineSettings = await request(store.get(owner)) ?? defaults(owner);
-    if (!patch) return previous;
+    if (!patch || Object.entries(patch).every(([key, value]) => previous[key as keyof OfflineSettings] === value)) return previous;
     const next = { ...previous, ...patch, owner };
     if (!BUDGETS.some(n => n * MIB === next.budget)) throw new Error("Invalid storage budget");
     store.put(next); return next;

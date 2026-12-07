@@ -118,7 +118,7 @@ const TrackRow = memo(function TrackRow({ track, position, onPlay, isFavorite, p
 });
 
 interface ListProps {
-  listKey?: string;
+  listKey?: object | string;
   tracks: Track[];
   /** Full list to queue when a row is played, if `tracks` is only a preview of it. */
   context?: Track[];

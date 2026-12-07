@@ -27,7 +27,7 @@ let lastMove = 0;
 export function isTvMode(): boolean {
   if (typeof window === "undefined") return false;
   if (new URLSearchParams(window.location.search).has("tv")) return true;
-  if (import.meta.env.VITE_TV === "1") return true;
+  if (import.meta.env?.VITE_TV === "1") return true;
   return document.documentElement.dataset.tv === "1";
 }
 

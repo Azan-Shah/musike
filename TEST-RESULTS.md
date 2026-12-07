@@ -1,3 +1,16 @@
+# 7 December 2026 remediation verification
+
+| Check | Result |
+| --- | --- |
+| Toolchain | Node 22.23.5 and pnpm 10.14.0. The frozen lockfile was used. |
+| Automated suite | 208 passed, zero failed. |
+| Type checks and builds | Both packages passed type checks. Vite/Workbox PWA and standalone server bundle completed. |
+| Chromium | Two signed-in browser profiles with a disposable HTTPS fixture. Search found track 284 of 300, both views updated after the same owner edit, and playback requested the selected track. Media used fixture audio. |
+| Matched build and rollback | Verified auth-on and auth-off bundles, asset headers, missing assets returning 404 in the new build, upgrade with an existing fixture database and rollback on its copy. SQLite schema was identical. |
+| Physical staging | Installed PWA, locked Android/Bluetooth, real Cloudflare traffic and live providers are pending. |
+
+Synthetic measurements. Warm inventory reads across 900 files, 30 samples, measured **0.020 ms p50 / 0.447 ms p95** after an initial **17.795 ms** reconciliation. The audit's original per-read disk-scan fixture measured **42.2 ms p50 / 77.0 ms p95** under its own run conditions. A synthetic 500-track position update encoded **200 bytes**, compared with **103,777 bytes** for the full request. These byte counts cover the JSON request only. The bounded response remains compatible. The built App chunk was **93.74 kB gzip**, with **19.03 kB gzip** of Settings loaded on demand.
+
 # 25 November 2026 release verification
 
 | Check | Result |

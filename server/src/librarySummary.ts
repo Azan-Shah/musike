@@ -8,6 +8,12 @@ export interface LibrarySummary {
   history: Track[];
 }
 
+export interface LibraryChanges {
+  all?: boolean;
+  playlists: string[];
+  favorites: boolean;
+}
+
 export const FAVORITES_PREVIEW_SIZE = 5;
 
 export function coverArtwork(tracks: readonly CoverArtwork[]): CoverArtwork[] {

@@ -147,7 +147,12 @@ test("playlist import exposes progress before completion and cancellation retain
     const service = f.service({ extract: async () => ({ title: "Progress", entries: [track(1), track(2)] }), resolve: async (t, signal) => { if (t.id === track(2).id) await new Promise<void>((resolve, reject) => { release = resolve; signal.addEventListener("abort", () => reject(new Error("Cancelled")), { once: true }); }); return t; } });
     const run = await service.start("alice", { url: "https://youtube.com/playlist?list=PLprogressxx" });
     for (let n = 0; n < 100 && !release; n++) await new Promise(r => setTimeout(r, 5));
-    const progress = await service.status("alice", run.id); assert.equal(progress!.summary.processed, 1); assert.equal(progress!.status, "running");
+    let progress = await service.status("alice", run.id);
+    for (let n = 0; n < 120 && progress!.summary.processed === 0; n++) {
+      await new Promise(r => setTimeout(r, 25));
+      progress = await service.status("alice", run.id);
+    }
+    assert.equal(progress!.summary.processed, 1); assert.equal(progress!.status, "running");
     await service.cancel("alice", run.id); assert.equal((await service.status("alice", run.id))!.status, "cancelled");
     assert.equal((await f.a.library("alice").getLibrary()).playlists[0]!.tracks.length, 1);
   } finally { release?.(); await f.cleanup(); }
@@ -266,5 +271,24 @@ test("empty imports and previously interrupted jobs keep their original extracti
     assert.equal(repaired.destination, existing.id); assert.equal(repaired.summary.title, "Legacy import");
     assert.equal(repaired.summary.total, 1); assert.equal(repaired.summary.processed, 1); assert.ok(repaired.summary.capped);
     assert.equal((await f.a.library("alice").getLibrary()).playlists.length, 2);
+  } finally { await f.cleanup(); }
+});
+
+test("playlist imports persist up to twenty tracks in an ordered Library write", async () => {
+  const f = await fixture();
+  try {
+    const input = Array.from({ length: 31 }, (_, index) => track(index + 1));
+    const service = f.service({ extract: async () => ({ title: "Batched", entries: input }), resolve: async row => row });
+    const originalRun = f.a.db.run.bind(f.a.db);
+    let writes = 0;
+    f.a.db.run = (sql, params) => {
+      if (sql.startsWith("INSERT INTO libraries")) writes++;
+      return originalRun(sql, params);
+    };
+    const run = await service.start("alice", { url: "https://www.youtube.com/playlist?list=PLbatchfixture" });
+    const report = await terminal(service, "alice", run.id);
+    assert.equal(report.summary.added, input.length);
+    assert.equal(writes, 3, "destination and two ordered appends");
+    assert.deepEqual((await f.a.library("alice").getPlaylist(report.destination!)).tracks.map(row => row.id), input.map(row => row.id));
   } finally { await f.cleanup(); }
 });

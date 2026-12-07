@@ -11,6 +11,7 @@ import { useMemo } from "react";
 export function QueueList({ compact = false }: { compact?: boolean }) {
   const t = useT();
   const queue = usePlayer((s) => s.queue);
+  const context = usePlayer(s => s.queueContext);
   const index = usePlayer((s) => s.index);
   const live = usePlayer((s) => s.status === "playing" || s.status === "loading");
   const jumpTo = usePlayer((s) => s.jumpTo);
@@ -21,7 +22,7 @@ export function QueueList({ compact = false }: { compact?: boolean }) {
 
   const current = queue[index];
   const upcoming = useMemo(() => queue.slice(index + 1), [queue, index]);
-  const page = useListPage(upcoming);
+  const page = useListPage(upcoming, context);
 
   if (!current) {
     return (

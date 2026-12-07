@@ -1,18 +1,16 @@
 import type { FastifyInstance } from "fastify";
 import { Accounts, fail, type AccountOptions, type User } from "./accounts.js";
-import { trustedProxies } from "./proxy.js";
 
 declare module "fastify" {
   interface FastifyRequest { musikeUser: User | null; musikeSession: string | null; realClientIp: string; }
 }
 
-export async function registerAccounts(app: FastifyInstance, options: AccountOptions, proxy: ReturnType<typeof trustedProxies>) {
+export async function registerAccounts(app: FastifyInstance, options: AccountOptions) {
   const enabled = options.enabled ?? process.env.AUTH_ENABLED === "true";
   const accounts = enabled ? await Accounts.open(options) : null;
   app.decorateRequest("musikeUser", null); app.decorateRequest("musikeSession", null); app.decorateRequest("realClientIp", "");
   const publicPaths = new Set(["/api/health", "/api/auth/me", "/api/auth/request", "/api/auth/verify", "/api/auth/logout", "/api/google/callback"]);
   app.addHook("onRequest", async (req, reply) => {
-    req.realClientIp = proxy.realIp(req);
     if (!accounts || !req.url.startsWith("/api/")) return;
     const pathname = req.url.split("?")[0]!;
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
