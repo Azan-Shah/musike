@@ -26,7 +26,7 @@ export class PlaybackPreload {
     const job = { id, generation: this.generation }; this.hydrating = job;
     try {
       const blob = await this.cached(id);
-      if (this.generation !== job.generation || this.target !== id || !blob?.size || !/^audio\//.test(blob.type) || this.ready?.id === id) return;
+      if (this.generation !== job.generation || this.target !== id || !blob?.size || blob.size > this.limit || !/^audio\//.test(blob.type) || this.ready?.id === id) return;
       this.pending?.controller.abort(); this.pending = null;
       this.ready = { id, trace, url: URL.createObjectURL(blob), blob };
     } catch { /* Optional storage must not interrupt playback or cause an unhandled rejection. */ }
@@ -44,6 +44,7 @@ export class PlaybackPreload {
       const cached = await this.cached?.(id).catch(() => null);
       if (controller.signal.aborted || this.pending !== job) return;
       if (cached && cached.size && /^audio\//.test(cached.type)) {
+        if (cached.size > this.limit) return; // Direct local load at playback, no duplicate fetch.
         this.ready = { id, trace, url: URL.createObjectURL(cached), blob: cached }; return;
       }
       const response = await this.transport(source, { credentials: "same-origin", redirect: "manual", signal: controller.signal });
@@ -51,7 +52,7 @@ export class PlaybackPreload {
       status = response.status;
       const failure = responseFailure(response);
       const length = Number(response.headers.get("content-length"));
-      if (response.status !== 200 || failure || !response.body || !response.headers.get("content-type")?.startsWith("audio/") || length > this.limit) {
+      if (response.status !== 200 || response.headers.has("content-range") || failure || !response.body || !response.headers.get("content-type")?.startsWith("audio/") || length > this.limit) {
         reason = failure ?? (length > this.limit ? "size_limit" : response.status !== 200 ? "http_status" : "unexpected_content");
         await response.body?.cancel().catch(() => {}); throw new Error("response_or_limit");
       }

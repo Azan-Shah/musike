@@ -11,7 +11,7 @@ import { Modal } from "../components/Modal";
 import { EmptyState, PageHeader } from "../components/Page";
 import { TrackList, TrackListSkeleton } from "../components/TrackList";
 import { useT } from "../i18n";
-import { shuffled } from "../lib/format";
+
 import { paths } from "../lib/routes";
 import { trackIds } from "../lib/trackIds";
 import type { Track } from "../lib/types";
@@ -45,6 +45,7 @@ export default function Collection({ kind, downloaded = false }: Props) {
   const libraryStatus = useLibrary((s) => s.status);
   const renamePlaylist = useLibrary((s) => s.renamePlaylist);
   const deletePlaylist = useLibrary((s) => s.deletePlaylist);
+  const shuffle = usePlayer(s => s.shuffle);
   const playList = usePlayer((s) => s.playList);
   const toggle = usePlayer((s) => s.toggle);
   const queue = usePlayer((s) => s.queue);
@@ -76,7 +77,7 @@ export default function Collection({ kind, downloaded = false }: Props) {
     return queue.every(track => ids.has(track.id));
   }, [playable, queue]);
   const favoritesPin = useMemo(() => ({ id: "favorites", name, tracks, createdAt: 0, updatedAt: 0 }), [name, tracks]);
-  const start = (items = playable) => { if (downloads) { usePlayer.getState().setPreferVideo(false); usePlayer.getState().setAutoRadio(false); } playList(items, 0); };
+  const start = (items = playable) => { if (downloads) { usePlayer.getState().setPreferVideo(false); usePlayer.getState().setAutoRadio(false); } playList(items); };
   const total = useMemo(() => tracks.reduce((sum, track) => sum + (track.duration || 0), 0), [tracks]);
 
   if (!pendingDelete && !downloaded && (libraryStatus === "error" || (needsTracks && failed === detailKey))) {
@@ -145,10 +146,9 @@ export default function Collection({ kind, downloaded = false }: Props) {
           label={t.collection.shuffle}
           size="lg"
           disabled={!playable.length}
-          onClick={() => {
-            const order = shuffled(playable);
-            start(order);
-          }}
+          active={shuffle}
+          aria-pressed={shuffle}
+          onClick={() => usePlayer.getState().toggleShuffle()}
         >
           <ShuffleIcon size={24} />
         </IconButton>

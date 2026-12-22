@@ -6,7 +6,7 @@ import { useT } from "../i18n";
 import { useOffline } from "../stores/offline";
 import { useSession } from "../stores/session";
 import { BUDGETS, MIB } from "../lib/offlineStore";
-import { cancelOfflineDownloads, retryOfflineTrack, clearOfflineRecents, pinOfflinePlaylist, playlistRevision, refreshOffline, setOfflineBudget, unpinOfflinePlaylist } from "../lib/offlineDownloads";
+import { pauseDownloads, resumeDownloads, retryOfflineTrack, clearOfflineRecents, pinOfflinePlaylist, playlistRevision, refreshOffline, setOfflineBudget, unpinOfflinePlaylist } from "../lib/offlineDownloads";
 import type { Playlist } from "../lib/types";
 
 const size = (bytes: number) => `${(bytes / MIB).toFixed(1)} MiB`;
@@ -16,6 +16,8 @@ export function OfflineStorage() {
     const individual = new Set(state.songs.map(song => song.id));
     return [...state.songs, ...state.progress.filter(item => !individual.has(item.id))];
   }, [state.songs, state.progress]);
+  const completed = progress.filter(p => p.status === "ready").length;
+  const failures = progress.filter(p => p.status === "failed").length;
   const progressPage = useListPage(progress, "download-progress");
   const [budget, setBudget] = useState(1024); const [working, setWorking] = useState(false);
   useEffect(() => { void refreshOffline(); const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("musike-offline") : null;
@@ -33,15 +35,19 @@ export function OfflineStorage() {
     <div className="flex flex-wrap gap-2">
       <button type="button" className="button-secondary" disabled={working || offline} onClick={() => void run(async () => { const enabled = !state.summary?.settings.enabled; await setOfflineBudget(budget, enabled); if (enabled) await syncOfflineLibrary(); })}>{state.summary?.settings.enabled ? f.disable : f.enable}</button>
       <button type="button" className="button-secondary" disabled={working} onClick={() => void run(clearOfflineRecents)}>{f.clear}</button>
-      {state.busy && <button type="button" className="button-secondary" onClick={() => cancelOfflineDownloads()}>{f.cancel}</button>}
+      {state.busy && <button type="button" className="button-secondary" onClick={() => void run(pauseDownloads)}>{f.cancel}</button>}
+      {!offline && !state.busy && (failures > 0 || state.summary?.settings.paused || state.summary?.pins.some(p => p.pending)) &&
+        <button type="button" className="button-secondary" disabled={working} onClick={() => void run(() => resumeDownloads(true))}>
+          {failures ? f.failedRetry : f.resumeAll}
+        </button>}
     </div>
     <p>{f.audioUsage}: {size(state.summary?.bytes ?? 0)} / {size(state.summary?.settings.budget ?? budget * MIB)}</p>
     <p>{f.siteUsage}: {state.siteUsage === null ? "—" : size(state.siteUsage)}</p><p className="text-xs text-fg-2">{f.siteNote}</p>
     {state.summary?.settings.enabled && <p className="text-xs text-fg-2">{state.persistent ? f.persistence : f.temporary}</p>}
     {progress.length > 0 && <div role="status" className="flex flex-col gap-2">
-      <p>{f.progress}: {progress.filter(p => p.status === "ready").length}/{progress.length}</p>
+      <p>{f.progress}: {completed}/{progress.length} ({Math.floor(completed * 100 / progress.length)}%) · {f.failed} {failures}</p>
       <ul className="scroll-area max-h-48 overflow-auto">{progressPage.items.map(p => <li key={p.id} className="flex flex-wrap justify-between gap-2 border-b border-line py-2">
-        <span>{p.title}</span><span className="text-fg-2">{f[p.status]} · {size(p.bytes)}{p.total ? ` / ${size(p.total)} (${Math.min(100, Math.floor(p.bytes / p.total * 100))}%)` : ""}</span>
+        <span>{p.title}</span><span className="text-fg-2">{f[p.status]}{p.reason ? " · " + p.reason : ""} · {size(p.bytes)}{p.total ? ` / ${size(p.total)} (${Math.min(100, Math.floor(p.bytes / p.total * 100))}%)` : ""}</span>
         {!offline && p.status === "failed" && state.songs.some(song => song.id === p.id) && <button type="button" className="button-secondary" onClick={() => void run(() => retryOfflineTrack(p.id))}>{t.common.retry}</button>}
       </li>)}</ul>
       <ListPager {...progressPage} total={progress.length} />
@@ -68,7 +74,7 @@ export function OfflinePlaylistButton({ playlist }: { playlist: Playlist }) {
   const ready = pin && !pin.pending && count === target.tracks.length;
   const run = async (work: () => Promise<void>) => { setWorking(true); try { await work(); } catch { useOffline.setState({ error: f.incomplete }); } finally { setWorking(false); } };
   return <div className="flex flex-wrap items-center gap-2 text-sm">
-    <button type="button" className="button-secondary" disabled={working || busy || offline || !playlist.tracks.length} onClick={() => void run(() => pinOfflinePlaylist(playlist))}>
+    <button type="button" className="button-secondary" disabled={working || busy || offline || !playlist.tracks.length} onClick={() => void run(() => pinOfflinePlaylist(target))}>
       {updated ? f.update : pin?.pending ? f.resume : ready ? f.ready : f.download}
     </button>
     {pin && <><span className="text-fg-2" role="status">{updated ? f.updatesAvailable : ready ? f.ready : f.pending} · {count}/{target.tracks.length}</span>

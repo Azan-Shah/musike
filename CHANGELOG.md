@@ -1,3 +1,9 @@
+# 22 December 2026 — Offline playback and shuffle
+
+- Addressed BUG-007/022/023/028/032 playback and download paths. Kept Hermes synchronization guards, existing wrapper, authenticated ownership and all historical reports intact.
+- Added automatic reachability checks and owner-verified offline handoff, local-first audio starts, interrupted download recovery, independent single-song protection, item-level retries, failure reasons and a global shuffle toggle. Added shared Jam order and randomized collection starts. No operator or database changes.
+- Passed 219 tests, both TypeScript checks, PWA and server builds. Chromium with fixture media verified playback continuity, other-device denial and session revocation. The static delivery fixture emitted a Fastify listener warning. Physical devices, the installed PWA lifecycle and live provider behavior remain deployment checks. See HERMES-DEPLOYMENT.md.
+
 # 7 December 2026 — Musike remediation and playlist search
 
 - Added search within personal playlists and Favorites. Filtering applies to the entire collection while the selected track plays in its full collection context. Next-up paging follows the same queue through edits and track advances.

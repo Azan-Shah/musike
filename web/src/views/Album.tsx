@@ -9,7 +9,7 @@ import { TrackListSkeleton } from "../components/TrackList";
 import { useRemote } from "../hooks/useRemote";
 import { useI18n, useT } from "../i18n";
 import { api } from "../lib/api";
-import { shuffled } from "../lib/format";
+
 import { paths } from "../lib/routes";
 import type { AlbumPage } from "../lib/types";
 import { usePlayer } from "../player/player";
@@ -22,9 +22,10 @@ export default function Album() {
   const lang = useI18n((s) => s.lang);
   const t = useT();
   const page = useRemote<AlbumPage>(`album:${lang}:${id}`, (signal) => api.album(id, signal));
+  const shuffle = usePlayer(s => s.shuffle);
   const playList = usePlayer((s) => s.playList);
   const toggle = usePlayer((s) => s.toggle);
-  const queue = usePlayer((s) => s.queue);
+  const queue = usePlayer((s) => s.original ?? s.queue);
   const status = usePlayer((s) => s.status);
   const createPlaylist = useLibrary((s) => s.createPlaylist);
   const [saved, setSaved] = useState<string | null>(null);
@@ -83,11 +84,11 @@ export default function Album() {
           <PlayDisc
             label={playing ? t.common.pause : t.album.play(album.title)}
             px={56}
-            onClick={() => (isThisPlaying ? toggle() : playList(tracks, 0))}
+            onClick={() => (isThisPlaying ? toggle() : playList(tracks))}
           >
             {playing ? <PauseIcon size={24} weight="fill" /> : <PlayIcon size={24} weight="fill" />}
           </PlayDisc>
-          <IconButton label={t.album.shuffle} size="lg" onClick={() => playList(shuffled(tracks), 0)}>
+          <IconButton label={t.album.shuffle} size="lg" active={shuffle} aria-pressed={shuffle} onClick={() => usePlayer.getState().toggleShuffle()}>
             <ShuffleIcon size={24} />
           </IconButton>
           {saved ? (

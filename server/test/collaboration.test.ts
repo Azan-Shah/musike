@@ -292,3 +292,33 @@ test("playlist imports persist up to twenty tracks in an ordered Library write",
     assert.deepEqual((await f.a.library("alice").getPlaylist(report.destination!)).tracks.map(row => row.id), input.map(row => row.id));
   } finally { await f.cleanup(); }
 });
+
+test("jam shuffle toggles silently, shares one order and avoids a repeat at wrap", async () => {
+  const f = await fixture();
+  try {
+    const d = await f.sync.register("alice", "a", "alice-client", "A");
+    await f.sync.act("alice", "a", d.deviceId, { type: "claim" });
+    let room = await f.jams.create("alice");
+    const invite = await f.jams.invite("alice", room.id);
+    await f.jams.join("bob", invite.code);
+    const act = async (action: string, args: unknown[] = []) => {
+      room = await f.jams.command("alice", room.id, { version: room.version, action, args });
+    };
+    await act("toggleShuffle");
+    assert.notEqual(room.snapshot.status, "playing");
+    const tracks = [track(1), track(2), track(3), track(4)];
+    await act("playList", [tracks, 0]);
+    assert.equal(room.snapshot.queue[0]?.id, tracks[0]?.id);
+    await act("playList", [tracks]);
+    assert.equal(room.snapshot.shuffle, true);
+    await act("cycleRepeat"); await act("jumpTo", [3]);
+    const last = room.snapshot.queue[3]?.id;
+    await act("next");
+    assert.notEqual(room.snapshot.queue[0]?.id, last);
+    assert.deepEqual((await f.jams.view("bob", room.id)).snapshot.queue, room.snapshot.queue);
+    const current = room.snapshot.queue[0]?.id;
+    await act("toggleShuffle");
+    assert.deepEqual(room.snapshot.queue.map(t=>t.id), tracks.map(t=>t.id));
+    assert.equal(room.snapshot.queue[room.snapshot.index]?.id, current);
+  } finally { await f.cleanup(); }
+});

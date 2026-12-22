@@ -35,7 +35,7 @@ function receive(view: JamView | null, transit = 0) {
         useJam.setState({ error: (e as Error).message }); toast((e as Error).message, "error");
       }
     });
-  });
+  }, !!view.host && typeof sessionStorage !== "undefined" && sessionStorage.getItem("musike:user") === view.host);
   const state = view.snapshot;
   const elapsed = state.status === "playing" ? Math.max(0, view.serverNow - view.updatedAt + transit) / 1000 : 0;
   const position = state.position + elapsed;

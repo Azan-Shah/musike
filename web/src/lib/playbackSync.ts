@@ -15,8 +15,14 @@ interface View { takeoverAvailable?: boolean; positionUpdates?: true; deviceId: 
   devices: { id: string; name: string; online: boolean }[]; command: { id: string; action: string; args: unknown[]; queueRevision?: string } | null; transfer: string | null; }
 export const usePlaybackDevices = create<{ enabled: boolean; connected: boolean; view: View | null; error: string }>(() => ({ enabled: false, connected: false, view: null, error: "" }));
 let allowed = true;
+let preserving = false;
+export function preserveOfflineSource(on: boolean) { preserving = on; }
+let offlineResume: { owner: string; snapshot: SharedPlayback } | undefined;
+export function stageOfflineResume(owner: string, snapshot: SharedPlayback) { offlineResume = { owner, snapshot }; }
 let jamControl: ((action: string, args: unknown[]) => unknown) | null = null;
-export const setJamControl = (control: typeof jamControl) => { jamControl = control; };
+let jamHost = false;
+export const setJamControl = (control: typeof jamControl, host = false) => { jamControl = control; jamHost = host; };
+export const advanceJamCycle = () => { if (jamHost) jamControl?.("next", []); };
 let alignJam: ((snapshot: SharedPlayback) => void) | null = null;
 export const alignJamPlayback = (snapshot: SharedPlayback) => alignJam?.(snapshot);
 export const playbackInJam = () => jamControl !== null;
@@ -46,6 +52,7 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
       if (Number.isSafeInteger(value.epoch) && Number.isFinite(value.position) && typeof value.play === "boolean") restore = value;
     }
   } catch { /* A blocked or stale storage entry does not authorize playback. */ }
+  let pendingShuffle: boolean | undefined;
   let stopped = false; let applying = false; let view: View | null = null; let seq = 0; let lastEpoch = -1;
   let controller: AbortController | null = null; let reconnect: ReturnType<typeof setTimeout> | null = null;
   let chain = Promise.resolve(); let lastCommand = ""; let transferAck = ""; let publishing = false; let dirty = false; let sentAt = 0;
@@ -75,13 +82,15 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
       next = { ...next, snapshot: { ...next.snapshot, original: next.snapshot.original
         .map(track => byId.get(track.id)?.shift()).filter((track): track is Track => !!track) } };
     }
+    if (!view && !next.active && !next.snapshot.queue.length && store.getState().shuffle) pendingShuffle = true;
     const wasAllowed = allowed; view = next; allowed = next.active === next.deviceId;
     void rememberOutput(allowed && !next.transfer, next.active, next.deviceId, !!next.transfer);
     if (lastEpoch !== next.epoch) { seq = 0; lastEpoch = next.epoch; lastCommand = ""; }
     applying = true;
     if (!wasAllowed && allowed && claimStarted) { recordPlayback("sync.transfer_granted", { ms: Date.now() - claimStarted }); claimStarted = 0; }
     if (wasAllowed && !allowed) store.getState().suspendOutput();
-    if (!allowed || !wasAllowed) store.setState({ ...next.snapshot, queueContext: next.snapshot.queueWindow?.context ?? store.getState().queueContext, statusText: null, buffered: 0 });
+    if (next.active) pendingShuffle = undefined;
+    if (!allowed || !wasAllowed) store.setState({ ...next.snapshot, shuffle: pendingShuffle ?? next.snapshot.shuffle, queueContext: next.snapshot.queueWindow?.context ?? store.getState().queueContext, statusText: null, buffered: 0 });
     applying = false;
     usePlaybackDevices.setState({ view: next, connected: true, error: "" });
     if (allowed && next.transfer) {
@@ -155,9 +164,14 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
     try {
       const command = playbackCommand(name, args);
       const queueRevision = positional(name) ? view.snapshot.queueWindow?.revision : undefined;
-      const localStart = name === "playList" && !view.active && !view.transfer;
+      const localStart = (name === "playList" || name === "toggleShuffle") && !view.active && !view.transfer;
       return perform(async () => {
-        if (localStart && !view?.active) receive(await post({ type: "claim", forLocalStart: true }));
+        if (localStart && !view?.active) {
+          if (name === "toggleShuffle") { original(); pendingShuffle = store.getState().shuffle; return; }
+          const shuffle = store.getState().shuffle;
+          receive(await post({ type: "claim", forLocalStart: true }));
+          if (allowed) store.setState({ shuffle });
+        }
         if (localStart && allowed && !view?.transfer) { await original(...args); return; }
         receive(await post({ type: "command", ...command, queueRevision }));
       });
@@ -201,7 +215,22 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
     try {
       const registered = await accountRequest<View>("/api/playback/devices", { clientId, name: deviceName(), instanceId, restore });
       if (stopped) return;
-      receive(registered);
+      const handoff = offlineResume;
+      if (handoff && handoff.owner === sessionStorage.getItem("musike:user")) {
+        const grant = !registered.active && !registered.transfer && handoff.snapshot.status === "playing"
+          ? await accountRequest<View>("/api/playback/sync", { deviceId: registered.deviceId, type: "claim", forLocalStart: true })
+          : registered;
+        if (stopped) return;
+        offlineResume = undefined;
+        restore = undefined;
+        if (grant.active === grant.deviceId && !grant.transfer && !jamControl && (!grant.command || grant.command.action === "resume")) {
+          receive({ ...grant, command: null });
+          store.getState().resumeOutput(handoff.snapshot);
+          if (grant.command) lastCommand = grant.command.id;
+          await publish(grant.command?.id);
+          if (stopped) return;
+        } else receive(grant);
+      } else receive(registered);
       if (restore && !registered.active && registered.epoch === restore.epoch + 1) {
         try { receive(await post({ type: "claim", restorePlay: restore.play, restoreEpoch: restore.epoch })); }
         catch (error) { fail(error); }
@@ -260,9 +289,9 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
   };
   void connect();
   return () => {
-    pagehide();
+    if (!preserving) pagehide();
     stopped = true; alignJam = null; jamControl = null; claim = null; release = null; clearInterval(timer); if (reconnect) clearTimeout(reconnect); controller?.abort(); unsubscribe(); removeEventListener("online", resume);
-    applying = true; store.getState().suspendOutput(); store.setState(Object.fromEntries(originals)); allowed = true;
+    applying = true; if (!preserving) store.getState().suspendOutput(); store.setState(Object.fromEntries(originals)); allowed = true;
     usePlaybackDevices.setState({ enabled: false, connected: false, view: null, error: "" });
   };
 }
@@ -278,7 +307,7 @@ export function deviceName() {
 
 /** One coordinator/output per account + browser installation. Other tabs mirror via bounded messages. */
 export function startPlaybackSync(store: Store) {
-  let dispose: (() => void) | undefined = attachPlaybackSync(store, documentClientId);
+  let dispose: (() => void) | undefined = attachPlaybackSync(store, offlineResume ? crypto.randomUUID() : documentClientId);
   const hide = () => { dispose?.(); dispose = undefined; };
   const show = (event: PageTransitionEvent) => {
     if (event.persisted && !dispose) dispose = attachPlaybackSync(store, crypto.randomUUID());
@@ -348,6 +377,7 @@ function attachPlaybackSync(store: Store, instanceId: string) {
         } catch { /* Malformed or obsolete mirror message. */ }
       }
     } else if (data.type === "state") {
+      offlineResume = undefined; // A different tab holds the installation lock.
       const snapshot = data.snapshot as SharedPlayback;
       if (mirrored?.queueWindow && snapshot.queueWindow?.revision === mirrored.queueWindow.revision) {
         snapshot.queue = mirrored.queue;
@@ -385,7 +415,7 @@ function attachPlaybackSync(store: Store, instanceId: string) {
     if (stopped) return; stopped = true;
     if (leader) { dispose?.(); dispose = undefined; }
     controller.abort(); releaseLock?.(); channel.close();
-    store.setState(Object.fromEntries(originals)); allowed = false;
+    store.setState(Object.fromEntries(originals)); allowed = preserving;
     removeEventListener("musike:track-deleted", deleted);
   };
   return stop;

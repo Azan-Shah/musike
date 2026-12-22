@@ -48,7 +48,7 @@ async function harness(options: { offline?: boolean; delayedReady?: boolean } = 
   const mocks = new Map([
     ["lib/audioNormalization.ts", `export class AudioNormalization { start(){} arm(){} cancel(){} playing(){} finishDirectFade(){} setMode(){} setVolume(media,volume,muted){media.volume=volume;media.muted=muted;} }`],
     ["stores/session.ts", `export const useSession={getState:()=>({offline:globalThis.__musikeHarness.offline})};export const accountRequest=async()=>{};`],
-    ["lib/offlineDownloads.ts", `const h=globalThis.__musikeHarness;export const offlineAudioBlob=async id=>{h.reads.push(id);return h.cached.get(id)??null;};export const offlineAudioUrl=async id=>{const b=await offlineAudioBlob(id);return b?URL.createObjectURL(b):null;};export const cacheRecentAudio=()=>{};export const retainPreloadedAudio=async()=>{};export const touchDownloadedAudio=async()=>{};export const rememberOutput=async()=>{};`],
+    ["lib/offlineDownloads.ts", `const h=globalThis.__musikeHarness;export const offlineAudioBlob=async id=>{h.reads.push(id);return h.cached.get(id)??null;};export const offlineAudioUrl=async id=>{const b=await offlineAudioBlob(id);return b?URL.createObjectURL(b):null;};export const markUnreadable=t=>h.cached.delete(t.id);export const cacheRecentAudio=()=>{};export const retainPreloadedAudio=async()=>{};export const touchDownloadedAudio=async()=>{};export const rememberOutput=async()=>{};`],
     ["lib/api.ts", `const h=globalThis.__musikeHarness;export const api=h.api;export const capabilities={video:true,engineSettings:false,retryOnError:false};export const systemMedia=null;export const streamSource=(id,kind,q,trace)=>'/api/stream/'+id+'/'+kind+'?trace='+trace;export const explainStreamError=async()=>h.errors;export const saveFile=async()=>{};`],
     ["lib/audio.ts", `const h=globalThis.__musikeHarness;export const createAudio=()=>{const m=new h.Media();h.elements.push(m);return m;};export const createUpcomingAudio=createAudio;`],
     ["i18n/index.ts", `export const getT=()=>globalThis.__musikeHarness.messages;export const useT=getT;`],
@@ -330,5 +330,51 @@ test("a third-track hidden play denial retries the prepared source on unlock and
     f.h.handlers.get("pause")(); audio.rejectPlay = false; f.document.visibilityState = "visible";
     f.document.dispatchEvent(new Event("visibilitychange")); await f.tick();
     assert.equal(p().status, "paused"); assert.ok(audio.paused);
+  } finally { await f.cleanup(); }
+});
+
+test("online playback without a gesture uses local audio, and an offline gap skips to the next stored song", async () => {
+  const f = await harness(); const p = () => f.player.getState();
+  try {
+    sessionStorage.setItem("musike:user", "fixture-owner");
+    f.h.messages.offline = { skippingDownloaded: "Skipping", noNextDownloaded: "Paused" };
+    for (const n of [1,3]) f.h.cached.set(track(n).id, new Blob(["local"], { type: "audio/mp4" }));
+    p().setAutoRadio(false); p().playList([track(1),track(2),track(3)]); await f.tick();
+    assert.ok(f.h.elements[0].src.startsWith("blob:"));
+    assert.ok(!f.h.requests.some((url:string) => url.includes(track(1).id)));
+    f.h.offline = true;
+    f.h.elements[0].emit("ended"); await f.tick();
+    assert.equal(p().index, 2); assert.equal(p().status, "playing");
+    assert.equal(p().queue.length, 3);
+  } finally { await f.cleanup(); }
+});
+
+test("shuffle toggle keeps output, distinguishes Play from explicit row zero and preserves Play Next", async () => {
+  const f = await harness(); const p = () => f.player.getState();
+  try {
+    p().setAutoRadio(false); p().toggleShuffle(); assert.equal(f.h.plays, 0);
+    const tracks = [track(1),track(2),track(3)];
+    // The harness injects a deterministic reverse permutation.
+    p().playList(tracks); await f.tick(); assert.equal(p().queue[0].id, track(3).id);
+    p().playList(tracks, 0); await f.tick(); assert.equal(p().queue[0].id, track(1).id);
+    p().next(); await f.tick(); const song = p().queue[p().index].id;
+    p().playNext(track(4)); const plays = f.h.plays; p().toggleShuffle(); await f.tick();
+    assert.equal(f.h.plays, plays); assert.equal(p().queue[p().index].id, song);
+    assert.equal(p().queue[p().index + 1].id, track(4).id);
+    p().toggleShuffle(); p().cycleRepeat(); p().jumpTo(p().queue.length - 1); await f.tick();
+    const last = p().queue.at(-1).id;
+    p().next(); await f.tick(); assert.notEqual(p().queue[0].id, last);
+    assert.equal(new Set(p().queue.map((t:any)=>t.id)).size, 4);
+  } finally { await f.cleanup(); }
+});
+
+test("shuffle Previous returns to the last heard track after a jump", async () => {
+  const f = await harness(); const p = () => f.player.getState();
+  try {
+    p().setAutoRadio(false); p().toggleShuffle();
+    p().playList([track(1), track(2), track(3), track(4)], 0); await f.tick();
+    p().jumpTo(3); await f.tick();
+    p().seek(15); p().prev(); await f.tick();
+    assert.equal(p().queue[p().index].id, track(1).id);
   } finally { await f.cleanup(); }
 });

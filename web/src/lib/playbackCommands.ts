@@ -15,6 +15,7 @@ export function playbackCommand(action: string, input: unknown[]): { action: str
   if (noArgs.has(action)) return { action, args: [] };
   if (action === "playList") {
     if (!Array.isArray(input[0]) || !input[0].length) throw new Error("Invalid playback queue");
+    if (input[1] === undefined) return { action, args: [input[0].slice(0, 500).map(track)] };
     const at = typeof input[1] === "number" && Number.isInteger(input[1]) ? input[1] : 0;
     if (at < 0 || at >= input[0].length) throw new Error("Invalid playback index");
     const start = Math.max(0, at - 100);

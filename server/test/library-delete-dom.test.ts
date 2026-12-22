@@ -21,7 +21,7 @@ test("track deletion uses the shared scrollable Modal, cancel does nothing, conf
     ["stores/ui.ts", "import {create} from 'zustand';const h=globalThis.__deleteDom;export const toast=()=>{};export const useUi=create(set=>({menu:{track:h.track,x:10,y:10},closeMenu:()=>set({menu:null}),openAddToPlaylist:()=>{}}));"],
     ["stores/library.ts", "import {create} from 'zustand';const h=globalThis.__deleteDom;export const useLibrary=create(()=>({favorites:[h.track],favoriteIds:new Set([h.track.id]),deleteTrack:async id=>h.writes.push(id)}));"],
     ["player/player.ts", "export const usePlayer={getState:()=>({})};"],
-    ["lib/offlineDownloads.ts", "export const downloadOfflineTrack=async track=>globalThis.__deleteDom.downloads.push(track.id);export const deleteLocalAudio=async id=>globalThis.__deleteDom.purges.push(id);"],
+    ["lib/offlineDownloads.ts", "export const releaseDownload=async()=>{};export const downloadOfflineTrack=async track=>globalThis.__deleteDom.downloads.push(track.id);export const deleteLocalAudio=async id=>globalThis.__deleteDom.purges.push(id);"],
     ["stores/session.ts", `export const useSession = select => select({ user: { id: "fixture-user" }, offline: false });`],
   ].map(([name, code]) => [path.join(root, name!), code!]));
   let stop = () => {};

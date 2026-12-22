@@ -12,9 +12,7 @@ export class PlaybackWindow {
     this.order = [...new Set(typeof ids === "string" ? [ids] : ids)].slice(0, 3);
     for (const [id, entry] of this.entries) if (!this.order.includes(id)) { entry.clear(); this.entries.delete(id); this.queued.delete(id); }
     for (const id of this.order) if (!this.entries.has(id)) {
-      const entry = new PlaybackPreload(this.transport, this.limit, this.complete, async key => {
-        const blob = await this.cached(key); return blob && blob.size <= this.limit ? blob : null;
-      });
+      const entry = new PlaybackPreload(this.transport, this.limit, this.complete, this.cached);
       entry.retain(id); this.entries.set(id, entry);
     }
   }

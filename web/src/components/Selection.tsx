@@ -125,7 +125,7 @@ export function SelectionBar({
           label={chosen.length ? t.common.play : t.common.playAll}
           phoneLabel={t.common.play}
           disabled={!toPlay.length}
-          onClick={() => playList(toPlay, 0)}
+          onClick={() => playList(toPlay)}
         />
         <Action icon={<HeartIcon size={16} />} label={t.common.favorite} disabled={!chosen.length} onClick={() => void addFavorites(chosen)} />
         <Action icon={<PlaylistIcon size={16} />} label={t.common.playlist} disabled={!chosen.length} onClick={() => openAddToPlaylist(chosen)} />

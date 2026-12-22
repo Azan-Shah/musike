@@ -4,8 +4,8 @@ import type { Library, Playlist, Track } from "./types";
 export const BUDGETS = [512, 1024, 2048] as const;
 export const MIB = 1024 * 1024;
 export const MAX_AUDIO = 64 * MIB;
-export interface OfflineSettings { deleted?: string[]; normalization?: Normalization; owner: string; enabled: boolean; budget: number; eligible: boolean; name: string; }
-export interface AudioEntry { owner: string; id: string; track: Track; bytes: number; played: number; }
+export interface OfflineSettings { pendingSongs?: Track[]; paused?: boolean; deleted?: string[]; normalization?: Normalization; owner: string; enabled: boolean; budget: number; eligible: boolean; name: string; }
+export interface AudioEntry { manual?: boolean; owner: string; id: string; track: Track; bytes: number; played: number; }
 export interface OfflinePin { owner: string; id: string; playlist: Playlist; pending: Playlist | null; error: string; }
 export interface OfflineSummary { settings: OfflineSettings; entries: AudioEntry[]; pins: OfflinePin[]; bytes: number; }
 const defaults = (owner: string): OfflineSettings => ({ owner, enabled: false, budget: 1024 * MIB, eligible: false, name: "" });
@@ -73,10 +73,41 @@ export async function allowOfflineTrack(owner: string, id: string) {
     return true;
   });
 }
+/** Persist only explicit requests. A completed song and its queue removal share one commit. */
+export async function queueSong(owner: string, track: Track) {
+  return transaction(["settings"], "readwrite", async tx => {
+    const store = tx.objectStore("settings");
+    const settings = await request<OfflineSettings | undefined>(store.get(owner));
+    if (!settings?.enabled || settings.deleted?.includes(track.id)) return false;
+    const pendingSongs = (settings.pendingSongs ?? []).filter(t => t.id !== track.id);
+    if (pendingSongs.length >= 100) return false;
+    store.put({ ...settings, paused: false, pendingSongs: [...pendingSongs, track] });
+    return true;
+  });
+}
+export async function finishSong(owner: string, id: string, protect: boolean) {
+  return transaction(["settings", "audio"], "readwrite", async tx => {
+    const store = tx.objectStore("settings");
+    const settings = await request<OfflineSettings | undefined>(store.get(owner));
+    if (!settings) return;
+    const audio = tx.objectStore("audio");
+    const row = await request<AudioEntry | undefined>(audio.get([owner, id]));
+    if (protect && row) audio.put({ ...row, manual: true, played: Date.now() });
+    store.put({ ...settings, pendingSongs: settings.pendingSongs?.filter(t => t.id !== id) });
+  });
+}
+export async function unprotectSong(owner: string, id: string) {
+  return transaction(["audio"], "readwrite", async tx => {
+    const store = tx.objectStore("audio");
+    const row = await request<AudioEntry | undefined>(store.get([owner, id]));
+    if (row) store.put({ ...row, manual: false });
+  });
+}
 export async function readOfflineAudio(owner: string, id: string): Promise<Blob | null> {
-  return transaction(["blobs"], "readonly", async tx => {
+  return transaction(["blobs", "audio"], "readonly", async tx => {
+    const entry = await request<AudioEntry | undefined>(tx.objectStore("audio").get([owner,id]));
     const record = await request<{ blob: Blob; loudness?: LoudnessMeasurement } | undefined>(tx.objectStore("blobs").get([owner, id]));
-    return record ? rememberLoudness(record.blob, record.loudness) : null;
+    return entry && record?.blob?.size && entry.bytes === record.blob.size && entry.bytes <= MAX_AUDIO && record.blob.type.startsWith("audio/") ? rememberLoudness(record.blob, record.loudness) : null;
   });
 }
 
@@ -84,7 +115,7 @@ export async function offlineAudioEntry(owner: string, id: string) {
   return transaction(["audio"], "readonly", tx => request<AudioEntry | undefined>(tx.objectStore("audio").get([owner, id])));
 }
 /** Only complete audio is committed. Budget decisions and eviction share the write transaction across tabs. */
-export async function saveOfflineAudio(owner: string, track: Track, blob: Blob, played = 0) {
+export async function saveOfflineAudio(owner: string, track: Track, blob: Blob, played = 0, manual = false) {
   if (!blob.size || blob.size > MAX_AUDIO || !/^audio\//i.test(blob.type)) throw new Error("Invalid audio download");
   return transaction(["audio", "blobs", "pins", "settings"], "readwrite", async tx => {
     const [settings, entries, pins] = await Promise.all([
@@ -98,11 +129,12 @@ export async function saveOfflineAudio(owner: string, track: Track, blob: Blob, 
     let count = entries.length + (previous ? 0 : 1);
     for (const entry of entries.sort((a, b) => a.played - b.played)) {
       if (bytes <= settings.budget && count <= 2000) break;
-      if (protectedIds.has(entry.id)) continue;
+      if (entry.manual || protectedIds.has(entry.id)) continue;
       tx.objectStore("audio").delete([owner, entry.id]); tx.objectStore("blobs").delete([owner, entry.id]); bytes -= entry.bytes; count--;
     }
     if (bytes > settings.budget || count > 2000) throw new Error("budget");
-    tx.objectStore("audio").put({ owner, id: track.id, track, bytes: blob.size, played: Math.max(played, previous?.played ?? 0) } satisfies AudioEntry);
+    if (manual) tx.objectStore("settings").put({ ...settings, pendingSongs: settings.pendingSongs?.filter(t => t.id !== track.id) });
+    tx.objectStore("audio").put({ owner, id: track.id, track, manual: manual || previous?.manual, bytes: blob.size, played: Math.max(played, previous?.played ?? 0) } satisfies AudioEntry);
     const loudness = loudnessOf(blob);
     tx.objectStore("blobs").put({ owner, id: track.id, blob, ...(loudness ? { loudness } : {}) });
     return true;
@@ -133,7 +165,7 @@ export async function trimOfflineAudio(owner: string, clearRecents = false) {
     let bytes = entries.reduce((n, e) => n + e.bytes, 0);
     for (const entry of entries.sort((a, b) => a.played - b.played)) {
       if (!clearRecents && bytes <= (settings?.budget ?? 0)) break;
-      if (protectedIds.has(entry.id)) continue;
+      if (entry.manual || protectedIds.has(entry.id)) continue;
       tx.objectStore("audio").delete([owner, entry.id]); tx.objectStore("blobs").delete([owner, entry.id]); bytes -= entry.bytes;
     }
   });
@@ -186,7 +218,7 @@ export async function readOfflineLibrary(owner: string): Promise<Library | null>
 export async function removeOfflineTrack(owner: string, id: string) {
   return transaction(["settings", "audio", "blobs", "pins", "library"], "readwrite", async tx => {
     const settings = await request<OfflineSettings | undefined>(tx.objectStore("settings").get(owner));
-    if (settings) tx.objectStore("settings").put({ ...settings, deleted: [...new Set([...(settings.deleted ?? []), id])].slice(-2000) });
+    if (settings) tx.objectStore("settings").put({ ...settings, pendingSongs: settings.pendingSongs?.filter(t => t.id !== id), deleted: [...new Set([...(settings.deleted ?? []), id])].slice(-2000) });
     tx.objectStore("audio").delete([owner, id]); tx.objectStore("blobs").delete([owner, id]);
     const strip = (p: Playlist): Playlist => ({ ...p, tracks: p.tracks.filter(t => t.id !== id) });
     for (const pin of await rows<OfflinePin>(tx, "pins", owner)) tx.objectStore("pins").put({ ...pin, playlist: strip(pin.playlist), pending: pin.pending ? strip(pin.pending) : null });

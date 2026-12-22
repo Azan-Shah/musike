@@ -56,7 +56,7 @@ export function cleanCommand(action: unknown, args: unknown): { action: string; 
   if (action === "playList" && args.length <= 2 && Array.isArray(args[0])) {
     const queue = tracks(args[0]); const index = args[1] ?? 0;
     if (!queue.length || !Number.isInteger(index) || (index as number) < 0 || (index as number) >= queue.length) throw fail(400, "Invalid playback index");
-    return { action, args: [queue, index] };
+    return { action, args: args.length === 1 ? [queue] : [queue, index] };
   }
   if (["jumpTo", "removeAt"].includes(action) && args.length === 1 && Number.isInteger(args[0]) && finite(args[0], 499)) return { action, args };
   if (action === "seek" && args.length === 1 && finite(args[0], 604800)) return { action, args };

@@ -1,8 +1,21 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomInt, randomBytes, randomUUID } from "node:crypto";
 import { fail, type Accounts } from "./accounts.js";
 import { cleanCommand, cleanSnapshot, type PlaybackSnapshot, type PlaybackSync } from "./playbackSync.js";
 import { radio } from "./search.js";
 import { sanitizeTrack } from "./library.js";
+function reorder(s: PlaybackSnapshot, start: number, avoid?: string) {
+  for (let i = s.queue.length - 1; i > start; i--) {
+    const j = randomInt(start, i + 1);
+    [s.queue[i], s.queue[j]] = [s.queue[j]!, s.queue[i]!];
+  }
+  if (avoid && s.queue[0]?.id === avoid) {
+    const options = s.queue.map((_, i) => i).filter(i => s.queue[i]!.id !== avoid);
+    if (options.length) {
+      const j = options[randomInt(options.length)]!;
+      [s.queue[0], s.queue[j]] = [s.queue[j]!, s.queue[0]!];
+    }
+  }
+}
 const paused = (): PlaybackSnapshot => ({ queue: [], original: null, index: 0, position: 0, duration: 0, status: "paused", shuffle: false, repeat: "off", autoRadio: false });
 /** Cross-user membership never changes private device ownership. Only that account's granted device emits audio. */
 export class Jams {
@@ -131,20 +144,40 @@ export class Jams {
       const reset = () => { s.position = 0; s.duration = s.queue[s.index]?.duration ?? 0; s.status = s.queue.length ? "playing" : "paused"; };
       if (action === "addToQueue") s.queue.push(args[0] as any);
       else if (action === "playNext") s.queue.splice(s.index + 1, 0, args[0] as any);
-      else if (action === "playList") { s.queue = args[0] as any; s.index = (args[1] ?? 0) as number; s.original = null; s.shuffle = false; reset(); }
+      else if (action === "playList") {
+        s.queue = args[0] as PlaybackSnapshot["queue"];
+        s.index = (args[1] ?? 0) as number;
+        s.original = s.shuffle ? s.queue.slice() : null;
+        if (s.shuffle) {
+          if (args.length > 1) s.queue.unshift(...s.queue.splice(s.index, 1));
+          reorder(s, args.length > 1 ? 1 : 0);
+          s.index = 0;
+        }
+        reset();
+      }
       else if (action === "playTrack") { s.queue = [args[0] as any]; s.index = 0; reset(); }
       else if (action === "startRadio") { const track = args[0] as any; s.queue = [track, ...(await radio(track.id, AbortSignal.timeout(20000))).slice(0, 499).map(sanitizeTrack)]; s.index = 0; reset(); }
       else if (action === "toggle") s.status = s.status === "playing" ? "paused" : s.queue.length ? "playing" : "paused";
       else if (action === "seek") s.position = Math.min(args[0] as number, s.duration || 604800);
       else if (action === "jumpTo") { if (!s.queue[args[0] as number]) throw fail(400, "Invalid queue position"); s.index = args[0] as number; reset(); }
-      else if (action === "next") { if (s.index + 1 < s.queue.length) { s.index++; reset(); } else if (s.repeat === "all") { s.index = 0; reset(); } else { s.status = "paused"; s.position = s.duration; } }
-      else if (action === "prev") { if (s.position > 3) s.position = 0; else { s.index = Math.max(0, s.index - 1); reset(); } }
+      else if (action === "next") {
+        if (s.index + 1 < s.queue.length) { s.index++; reset(); }
+        else if (s.repeat === "all") {
+          if (s.shuffle) {
+            reorder(s, 0, s.queue[s.index]?.id);
+            if (s.queueWindow) s.queueWindow.revision = randomUUID();
+          }
+          s.index = 0;
+          reset();
+        } else { s.status = "paused"; s.position = s.duration; }
+      }
+      else if (action === "prev") { if (!s.shuffle && s.position > 3) s.position = 0; else { s.index = Math.max(0, s.index - 1); reset(); } }
       else if (action === "removeAt") { const at = args[0] as number; const removedCurrent = at === s.index; s.queue.splice(at, 1); if (at < s.index || s.index >= s.queue.length) s.index = Math.max(0, s.index - 1); if (removedCurrent) reset(); }
       else if (action === "clearUpcoming") s.queue = s.queue.slice(0, s.index + 1);
       else if (action === "cycleRepeat") { const modes = ["off", "all", "one"] as const; s.repeat = modes[(modes.indexOf(s.repeat) + 1) % 3]!; }
       else if (action === "toggleShuffle") {
         if (s.shuffle) { const current = s.queue[s.index]?.id; const byId = new Map(s.queue.map(t => [t.id, t])); s.queue = [...(s.original ?? []).map(t => byId.get(t.id)).filter(t => !!t), ...s.queue.filter(t => !s.original?.some(o => o.id === t.id))]; s.original = null; s.shuffle = false; s.index = Math.max(0, s.queue.findIndex(t => t.id === current)); }
-        else { s.original = s.queue.slice(); const current = s.queue[s.index]; const rest = s.queue.filter((_, i) => i !== s.index); for (let i = rest.length - 1; i > 0; i--) { const j = randomBytes(4).readUInt32BE() % (i + 1); [rest[i], rest[j]] = [rest[j]!, rest[i]!]; } s.queue = current ? [current, ...rest] : rest; s.shuffle = true; s.index = 0; }
+        else { s.original = s.queue.slice(); reorder(s, s.index + 1); s.shuffle = true; }
       } else if (action === "setAutoRadio") s.autoRadio = args[0] as boolean;
       if (["playList", "playTrack", "startRadio"].includes(action)) {
         s.queueWindow = { offset: 0, revision: randomUUID(), context: randomUUID() };

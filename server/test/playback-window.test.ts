@@ -60,3 +60,14 @@ test("successful preparation polls cannot evict ended and error evidence from th
   assert.ok(entries.some(e => e.stage === "player.ended")); assert.ok(entries.some(e => e.status === 502));
   assert.ok(playbackEvents().length <= 200); assert.ok(entries.length < 10);
 });
+
+test("a valid download above the preload cap is left on disk without a duplicate request", async () => {
+  let calls = 0;
+  const window = new PlaybackWindow(async () => { calls++; throw Error("unexpected network"); },
+    4, () => {}, async () => new Blob(["large"], { type: "audio/mp4" }));
+  window.retain([id(1)]);
+  window.prepare(id(1), id(1), "fixture");
+  await tick();
+  assert.equal(calls, 0); assert.equal(window.take(id(1)), null);
+  window.clear();
+});

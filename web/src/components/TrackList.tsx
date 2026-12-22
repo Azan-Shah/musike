@@ -23,11 +23,12 @@ interface RowProps {
   isFavorite: boolean;
   playlistId?: string;
   showAlbum: boolean;
+  local?: "cached" | "keep";
   unavailable?: boolean;
   readOnly?: boolean;
 }
 
-const TrackRow = memo(function TrackRow({ track, position, onPlay, isFavorite, playlistId, showAlbum, unavailable, readOnly }: RowProps) {
+const TrackRow = memo(function TrackRow({ track, position, onPlay, isFavorite, playlistId, showAlbum, local, unavailable, readOnly }: RowProps) {
   const isCurrent = usePlayer((s) => selectCurrent(s)?.id === track.id);
   const isPlaying = usePlayer((s) => selectCurrent(s)?.id === track.id && (s.status === "playing" || s.status === "loading"));
   const toggleFavorite = useLibrary((s) => s.toggleFavorite);
@@ -77,6 +78,7 @@ const TrackRow = memo(function TrackRow({ track, position, onPlay, isFavorite, p
         <p className={cn("truncate text-[15px] leading-tight font-medium", isCurrent ? "text-accent-text" : "text-fg")}>
           {track.title}
         </p>
+        {local && <span className="text-xs text-accent-text">{t.offline[local]}</span>}
         {unavailable && <span className="text-xs text-fg-3">{t.offline.notDownloaded}</span>}
         <p className="mt-0.5 flex items-center gap-1.5 truncate text-[13px] text-fg-2">
           {track.kind === "video" && <VideoCameraIcon size={13} className="shrink-0 text-fg-3" aria-label={t.common.video} />}
@@ -131,7 +133,16 @@ interface ListProps {
 
 export const TrackList = memo(function TrackList({ tracks, context, onSelect, playlistId, listKey, showAlbum: albumWanted = true, header = true, downloads = false }: ListProps) {
   const offline = useSession(s => !!s.offline);
-  const entries = useOffline(s => offline || downloads ? s.summary?.entries : undefined);
+  const entries = useOffline(s => s.summary?.entries);
+  const pins = useOffline(s => s.summary?.pins);
+  const saved = useMemo(() => {
+    const ids = new Set(entries?.filter(e => e.manual).map(e => e.id));
+    for (const pin of pins ?? []) {
+      for (const track of pin.playlist.tracks) ids.add(track.id);
+      for (const track of pin.pending?.tracks ?? []) ids.add(track.id);
+    }
+    return ids;
+  }, [entries, pins]);
   const available = useMemo(() => new Set(entries?.map(e => e.id)), [entries]);
   const playList = usePlayer((s) => s.playList);
   const favoriteIds = useLibrary(s => s.favoriteIds);
@@ -181,6 +192,7 @@ export const TrackList = memo(function TrackList({ tracks, context, onSelect, pl
             position={page.start + i}
             playlistId={playlistId}
             showAlbum={showAlbum}
+            local={available.has(t.id) ? saved.has(t.id) ? "keep" : "cached" : undefined}
             unavailable={(offline || downloads) && !available.has(t.id)}
             readOnly={offline}
             onPlay={onPlay}

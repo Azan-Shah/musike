@@ -1,6 +1,6 @@
 import type { Track } from "../lib/types";
 import { Modal } from "./Modal";
-import { deleteLocalAudio, downloadOfflineTrack } from "../lib/offlineDownloads";
+import { deleteLocalAudio, downloadOfflineTrack, releaseDownload } from "../lib/offlineDownloads";
 import { toast } from "../stores/ui";
 import {
   ArrowSquareOutIcon,
@@ -51,6 +51,7 @@ export function TrackMenu() {
   const openAddToPlaylist = useUi((s) => s.openAddToPlaylist);
   const isFavorite = useLibrary((s) => (menu ? s.favoriteIds.has(menu.track.id) : false));
   const canDownload = useSession(s => !!s.user && !s.offline);
+  const manual = useOffline(s => menu && s.summary?.entries.some(e => e.id === menu.track.id && e.manual));
   const songStatus = useOffline(s => menu ? s.songs.find(item => item.id === menu.track.id)?.status : undefined);
   const downloadPending = songStatus === "queued" || songStatus === "downloading";
   const isMd = useMediaQuery(MD);
@@ -110,7 +111,10 @@ export function TrackMenu() {
       <Item icon={<PlaylistIcon size={18} />} onClick={() => openAddToPlaylist([menu.track])}>
         {t.trackMenu.addToPlaylist}
       </Item>
-      {canDownload && (
+      {canDownload && manual && <Item icon={<DownloadSimpleIcon size={18} />} onClick={run(() => {
+        void releaseDownload(menu.track.id).catch(() => toast(t.offline.storageUnavailable, "error"));
+      })}>{t.offline.release}</Item>}
+      {canDownload && !manual && (
         <Item icon={<DownloadSimpleIcon size={18} />} disabled={downloadPending} onClick={run(() => {
           void downloadOfflineTrack(menu.track).then(() => toast(t.offline.downloadQueued)).catch(error => toast(error.message, "error"));
         })}>

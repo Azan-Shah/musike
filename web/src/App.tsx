@@ -1,3 +1,5 @@
+import { resumeDownloads } from "./lib/offlineDownloads";
+import { watchConnection } from "./lib/connectivity";
 import { startAccountPreferences } from "./lib/accountPreferences";
 import OfflineLibrary from "./views/OfflineLibrary";
 import { OfflineExperience } from "./views/OfflineLibrary";
@@ -49,6 +51,8 @@ export default function App() {
 function OnlineApp() {
   const accountsEnabled = useSession(s => s.enabled);
   const owner = useSession(s => s.user?.id);
+  useEffect(() => owner && accountsEnabled ? watchConnection(owner) : undefined, [owner, accountsEnabled]);
+  useEffect(() => { if (owner) void resumeDownloads().catch(() => {}); }, [owner]);
   const admin = useSession(s => s.user?.role === "admin");
   useEffect(() => {
     if (accountsEnabled && owner) { const stopSync = startPlaybackSync(usePlayer); const stopJams = startJams(); return () => { stopJams(); stopSync(); }; }

@@ -58,10 +58,9 @@ export function Transport({ big = false }: { big?: boolean }) {
     <div className={cn("flex items-center", big ? "justify-between" : "gap-2")}>
       <IconButton
         label={p.shuffle ? t.player.shuffleOn : t.player.shuffleOff}
-        active={p.shuffle}
+        active={p.shuffle} aria-pressed={p.shuffle}
         size={big ? "lg" : "sm"}
         onClick={() => p.toggleShuffle()}
-        disabled={!hasTrack}
       >
         <ShuffleIcon size={big ? 22 : 17} />
         {p.shuffle && <span className="absolute bottom-0.5 size-1 rounded-full bg-accent-text" />}

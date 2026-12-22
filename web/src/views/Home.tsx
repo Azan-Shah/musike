@@ -70,13 +70,13 @@ export default function Home() {
     try {
       const tracks = await loadTracks();
       const position = id ? tracks.findIndex(track => track.id === id) : 0;
-      if (intent === playIntent.current && tracks.length && position >= 0) playList(tracks, position);
+      if (intent === playIntent.current && tracks.length && position >= 0) playList(tracks, id ? position : undefined);
     } catch (error) {
       if (intent === playIntent.current && (error as Error).name !== "AbortError") toast((error as Error).message, "error");
     }
   };
   const favoriteTracks = () => useLibrary.getState().loadFavorites();
-  const playHistory = (index: number) => { playIntent.current++; playList(history, index); };
+  const playHistory = (index?: number) => { playIntent.current++; playList(history, index); };
 
   return (
     <div className="pb-8">
@@ -126,7 +126,7 @@ export default function Home() {
               to={paths.history}
               label={t.nav.recentlyPlayed}
               count={history.length}
-              play={() => playHistory(0)}
+              play={() => playHistory()}
               cover={
                 <span className="grid size-full place-items-center bg-surface-3 text-fg-2">
                   <ClockCounterClockwiseIcon size={24} />

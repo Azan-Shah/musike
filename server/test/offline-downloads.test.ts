@@ -27,7 +27,7 @@ async function harness() {
   const result = await build({ stdin: { contents: `export * from "${root}/lib/offlineDownloads.ts";export {useOffline} from "${root}/stores/offline.ts";`, resolveDir: root }, bundle: true, write: false, platform: "node", format: "esm",
     plugins: [{ name: "offline-platform", setup(p) { p.onLoad({ filter: /\.(ts|tsx)$/ }, args => mocks.has(args.path) ? { contents: mocks.get(args.path)!, loader: "ts" } : undefined); } }] });
   const file = path.join(dir, "offline.mjs"); await writeFile(file, result.outputFiles[0]!.text); const mod = await import(pathToFileURL(file).href);
-  const settled = async () => { for (let n = 0; n < 300; n++) { await tick(); if (!mod.useOffline.getState().busy) return; } throw new Error("download did not settle"); };
+  const settled = async () => { for (let n = 0; n < 6000; n++) { await new Promise(r=>setTimeout(r,1)); if (!mod.useOffline.getState().busy) return; } throw new Error("download did not settle"); };
   return { mod, h, owner, browser, settled, cleanup: async () => { mod.cancelOfflineDownloads(); await settled(); await purgeOfflineOwner(owner); for (const [key, value] of old) if (value) Object.defineProperty(globalThis, key, value); else delete (globalThis as any)[key]; await rm(dir, { recursive: true, force: true }); } };
 }
 test("download admission rejects partial, video, empty and HTML responses; video catalog items use audio-only URLs", async () => {
@@ -100,7 +100,7 @@ test("cancelled partial audio never commits and an explicit resume can finish th
   } finally { await f.cleanup(); }
 });
 
-test("an individual request queued during a playlist download is retained and stays unpinned", async () => {
+test("an individual request queued during a playlist download is retained and protected independently of playlist pins", async () => {
   const f = await harness(); let release!: () => void; let started = false;
   try {
     await f.mod.setOfflineBudget(512, true);
@@ -165,5 +165,76 @@ test("a deduplicated song waits for connectivity and a failed song remains retry
     await f.mod.downloadOfflineTrack(track(1)); await f.settled();
     assert.equal(f.h.requests.length, 2, "the existing committed body is reused");
     assert.equal((await offlineSummary(f.owner)).pins.length, 0);
+  } finally { await f.cleanup(); }
+});
+
+test("a transient failure does not block the remaining playlist and only missing audio retries", async () => {
+  const f = await harness();
+  try {
+    await f.mod.setOfflineBudget(512, true);
+    let attempts = 0;
+    f.h.transport = async (url: string) => url.includes(track(2).id) && ++attempts === 1
+      ? new Response(null, { status: 503 })
+      : new Response("audio", { headers: { "content-type": "audio/mp4" } });
+    await f.mod.pinOfflinePlaylist({ id: "batch", name: "Batch", createdAt: 1, updatedAt: 1, tracks: [track(1),track(2),track(3)] });
+    await f.settled();
+    assert.deepEqual(f.h.requests.map((url: string) => url.split("/")[3]), [1,2,3,2].map(i => track(i).id));
+    const summary = await offlineSummary(f.owner);
+    assert.equal(summary.entries.length, 3);
+    assert.equal(summary.pins[0].pending, null);
+  } finally { await f.cleanup(); }
+});
+
+test("manual pause survives worker restart, explicit audio is protected until released", async () => {
+  const f = await harness();
+  try {
+    await f.mod.setOfflineBudget(512, true);
+    f.h.offline = false;
+    Object.assign(navigator, { onLine: false });
+    await f.mod.downloadOfflineTrack(track(1));
+    await f.mod.pauseDownloads();
+    Object.assign(navigator, { onLine: true });
+    await f.mod.resumeDownloads(); await f.settled();
+    assert.equal(f.h.requests.length, 0);
+    await f.mod.resumeDownloads(true); await f.settled();
+    assert.equal(f.h.requests.length, 1);
+    await f.mod.clearOfflineRecents();
+    const summary = await offlineSummary(f.owner);
+    assert.equal(summary.entries[0]?.manual, true);
+    assert.equal(summary.settings.pendingSongs?.length, 0);
+    await f.mod.releaseDownload(track(1).id); await f.mod.clearOfflineRecents();
+    assert.equal((await offlineSummary(f.owner)).entries.length, 0);
+  } finally { await f.cleanup(); }
+});
+
+test("HTTP 200 with Content-Range is not a complete download", async () => {
+  const f = await harness();
+  try {
+    await assert.rejects(f.mod.fetchCompleteAudio(track(1).id, new AbortController().signal, async () =>
+      new Response("abc", { headers: { "content-type": "audio/mp4", "content-range": "bytes 0-2/4" } })));
+  } finally { await f.cleanup(); }
+});
+
+test("bounded retries exhaust on the fourth attempt and a permanent failure never blocks later items", async () => {
+  const f = await harness();
+  try {
+    await f.mod.setOfflineBudget(512, true);
+    const attempts = new Map<string, number>();
+    f.h.transport = async (url: string) => {
+      const id = url.split("/")[3]!;
+      attempts.set(id,(attempts.get(id) ?? 0) + 1);
+      if (id === track(1).id) throw new TypeError("network");
+      if (id === track(2).id) return new Response(null, {status:404});
+      return new Response("audio", {headers:{"content-type":"audio/mp4"}});
+    };
+    await f.mod.pinOfflinePlaylist({id:"partial",name:"Partial",createdAt:1,updatedAt:1,tracks:[track(1),track(2),track(3)]});
+    await f.settled();
+    assert.deepEqual(Array.from(attempts.values()),[4,1,1]);
+    assert.ok((await offlineSummary(f.owner)).pins[0]?.pending);
+    assert.deepEqual(f.mod.useOffline.getState().progress.map((p:any)=>p.status),["failed","failed","ready"]);
+    f.h.transport = null;
+    await f.mod.resumeDownloads(true); await f.settled();
+    assert.equal((await offlineSummary(f.owner)).pins[0]?.pending,null);
+    assert.equal(f.h.requests.filter((url:string)=>url.includes(track(3).id)).length,1);
   } finally { await f.cleanup(); }
 });

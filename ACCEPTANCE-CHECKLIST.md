@@ -254,3 +254,12 @@ Checked boxes below refer to automated fixtures/build checks performed for this 
 - [ ] Official vendor SDK compilation, app eligibility, headless Ready, two users' real Discord profiles and absence of vendor-created log files.
 - [ ] Hermes separate platform retirement commit and Docker image acceptance.
 - [ ] Azan approval before production promotion or Cloudflare/tunnel changes.
+
+## 22 December 2026 • Release acceptance
+
+- [x] Regression fixtures cover local playback, missing offline successor, explicit row zero, shuffle order, previous after jump, Play Next, Jam wrap, complete-body admission, item retries, protected audio, paused recovery and cache reuse.
+- [ ] On Android Chrome installed PWA, desktop Chrome and iOS Safari, download a playlist and one song. Confirm a cached play issues no second audio GET. Turn off Wi-Fi and mobile data mid-song, lock the screen and cross three boundaries. Check media keys, position, Previous and the missing-song fallback.
+- [ ] Keep Wi-Fi connected but make the origin unreachable. Confirm offline transition after two failures and automatic recovery after the server returns. Verify a deliberate pause stays paused. Verify no grant after revocation, other-device takeover or a contested lock. Check a cold offline launch from the previously installed PWA.
+- [ ] Interrupt a playlist and a single download, close the browser, reopen, then repeat using Pause downloads. Test one unavailable item among valid tracks, retry, exact success counts, bounded quota, release of manual protection, clear recents, playlist updates and logout purge.
+- [ ] With shuffle enabled use Play, first-row selection, Home, Albums, Favorites, History, Downloads, manual Play Next, Previous, repeat cycles and a two-account Jam. Confirm guest restrictions, same room order, and continuity on toggle. Verify matching foreground and TV focus styling.
+- [ ] Confirm live provider streams, production image, gateway headers, health, login, active installation, database and browser storage persistence on the actual deployment.

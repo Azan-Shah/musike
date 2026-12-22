@@ -38,15 +38,6 @@ export function AuthGate({ children }: { children: ReactNode }) {
       useSession.setState({ user: r.user, preferences }); void rememberOfflineAccount(r.user.id, r.user.name, preferences?.normalization); } }).catch(() => {});
     void ping(); const timer = setInterval(ping, 15_000); return () => clearInterval(timer);
   }, [info.enabled, info.user?.id, info.offline]);
-  useEffect(() => {
-    const lost = async () => {
-      const state = useSession.getState(); if (!state.user || !state.enabled) return;
-      const cached = await cachedOfflineAccount();
-      if (cached?.id === state.user.id && navigator.onLine === false) useSession.setState({ offline: true, google: false });
-    };
-    window.addEventListener("offline", lost);
-    return () => window.removeEventListener("offline", lost);
-  }, []);
   if (!ready) return <p className="p-6 text-fg-2">{t.common.loading}</p>;
   if (!info.enabled || info.user) return children;
   const send = async () => {

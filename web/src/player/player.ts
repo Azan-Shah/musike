@@ -1,6 +1,6 @@
 import { PlaybackRecovery, PlaybackSource } from "./playbackLifecycle";
 import { mediaMetadata, mediaPlaybackState, registerMediaActions } from "../lib/mediaSession";
-import { cacheRecentAudio, offlineAudioBlob, retainPreloadedAudio, touchDownloadedAudio } from "../lib/offlineDownloads";
+import { markUnreadable, cacheRecentAudio, offlineAudioBlob, retainPreloadedAudio, touchDownloadedAudio } from "../lib/offlineDownloads";
 import { useSession } from "../stores/session";
 import { PlaybackWindow } from "../lib/playbackWindow";
 import { nextDownloaded } from "../lib/playbackFallback";
@@ -12,6 +12,7 @@ import { api, capabilities, explainStreamError, saveFile, streamSource, type Api
 import { beginPlaybackTrace, recordPlayback, playbackEvents, flushPlaybackEvents, type FailureKind } from "../lib/playbackDiagnostics";
 import { recoverableFailure, requestRadio } from "../lib/playbackRecovery";
 import { createAudio } from "../lib/audio";
+import { advanceJamCycle } from "../lib/playbackSync";
 import { shuffled } from "../lib/format";
 import type { Track } from "../lib/types";
 import { playerWriter, type SavedPlayer as Saved } from "../lib/playerPersistence";
@@ -200,6 +201,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const s = get();
     const track = s.queue[index];
     if (!track) return;
+    priority.delete(track);
     recovery.begin(track.id, !!opts.disablePreload);
     resumeWanted = opts.autoplay !== false;
     const offline = !!useSession.getState().offline;
@@ -276,12 +278,16 @@ export const usePlayer = create<PlayerState>((set, get) => {
     }
     const mine = source.generation;
     const network = () => {
-      if (offline) { resumeWanted = false; set({ status: "paused", statusText: { error: getT().offline.unavailable } }); return; }
+      if (useSession.getState().offline) {
+        source.loaded = null;
+        if (autoplay && !playbackInJam()) void downloadedFallback(mine);
+        else set({ status: "paused", statusText: { error: getT().offline.unavailable } });
+        return;
+      }
       start(streamSource(mediaIdFor(track, kind), kind, s.quality));
     };
-    // Locked transitions keep a synchronous source/play path. Persistent next-track bytes
-    // are loaded by warmQueue while the current track is still playing.
-    if (kind === "audio" && sessionStorage.getItem("musike:user") && (offline || navigator.userActivation?.isActive)) {
+    // A hydrated handoff above stays synchronous. All other account starts check local bytes.
+    if (kind === "audio" && sessionStorage.getItem("musike:user")) {
       normalization.cancel(media);
       media.pause();
       void offlineAudioBlob(track.id).then(body => {
@@ -341,11 +347,29 @@ export const usePlayer = create<PlayerState>((set, get) => {
     else set({ status: "paused", statusText: null, position: 0 });
   }
 
+  let priority = new WeakSet<Track>();
+  // Keep the actual listening path through jumps, offline gaps and repeat boundaries.
+  const heard: Track[] = [];
+  function wrap(automatic: boolean) {
+    const s = get();
+    if (s.shuffle && s.queue.length > 1) {
+      if (playbackInJam()) { advanceJamCycle(); return; }
+      const queue = shuffled(s.queue);
+      if (queue[0].id === s.queue[s.index].id) {
+        const choices = queue.map((_, i) => i).filter(i => queue[i].id !== queue[0].id);
+        const other = shuffled(choices)[0];
+        if (other !== undefined) [queue[0], queue[other]] = [queue[other], queue[0]];
+      }
+      set({ queue });
+    }
+    load(0, { automatic });
+  }
+
   function warmQueue() {
     if (!playbackCanOutput()) return;
     const s = get();
     const offline = !!useSession.getState().offline;
-    if (radioJob && (radioJob.queue !== s.queue || !s.autoRadio || s.repeat !== "off")) { radioJob.controller.abort(); radioJob = null; }
+    if (radioJob && (offline || radioJob.queue !== s.queue || !s.autoRadio || s.repeat !== "off")) { radioJob.controller.abort(); radioJob = null; }
     const current = s.queue[s.index];
     const upcoming = upcomingTracks(s.queue, s.index, 10, s.repeat);
     const nearest = (!s.preferVideo || offline) && (lookahead > 0 || offline) ? upcoming[0] : undefined;
@@ -369,7 +393,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const signature = `${current.id}:${upcoming.map((track) => track.id).join(",")}:${s.preferVideo}`;
     if (api.prefetch && warming === signature) return;
     if (api.prefetch) { warming = signature; void api.prefetch(current.id, upcoming.map((track) => track.id)).then((result) => {
-      if (sessionLost || get().queue !== queue || get().index !== index) return;
+      if (sessionLost || useSession.getState().offline || get().queue !== queue || get().index !== index) return;
       if (result) lookahead = result.lookahead;
       const next = upcoming[0];
       if (lookahead > 0 && next && !s.preferVideo && result?.readyIds?.includes(next.id)) {
@@ -393,6 +417,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const track = s.queue[s.index];
     if (!track || recordedToken === source.generation) return;
     recordedToken = source.generation; recovery.failure = undefined;
+    if (heard.at(-1) !== track) {
+      heard.push(track);
+      if (heard.length > 500) heard.shift();
+    }
     recordPlayback("player.playing", { videoId: track.id });
     if (!useSession.getState().offline) { useLibrary.getState().recordPlay(track); if (s.mediaKind === "audio") cacheRecentAudio(track); }
     else void touchDownloadedAudio(track.id);
@@ -418,7 +446,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       return;
     }
     if (s.index < s.queue.length - 1) return load(s.index + 1, { automatic: true });
-    if (s.repeat === "all" && s.queue.length) return load(0, { automatic: true });
+    if (s.repeat === "all" && s.queue.length) return wrap(true);
     if (s.autoRadio && !useSession.getState().offline) return void continueWithRadio();
     resumeWanted = false;
     set({ status: "paused", position: 0 });
@@ -466,8 +494,28 @@ export const usePlayer = create<PlayerState>((set, get) => {
     }
   }
   function onError(media: HTMLMediaElement, stalled = false) {
+    const localFailure = !stalled && (media.currentSrc || media.src).startsWith("blob:");
+    if (localFailure && get().queue[get().index]) {
+      markUnreadable(get().queue[get().index]);
+      if (!useSession.getState().offline && resumeWanted) {
+        load(get().index, { startAt: media.currentTime || get().position, disablePreload: true, automatic: automaticTrack });
+        return;
+      }
+    }
     if (useSession.getState().offline) {
-      if (automaticTrack && !playbackInJam()) { void downloadedFallback(source.generation); return; }
+      if (resumeWanted && !playbackInJam()) {
+        const mine = source.generation;
+        if (probingToken === mine) return;
+        probingToken = mine;
+        const s = get();
+        const local = (media.currentSrc || media.src).startsWith("blob:");
+        void (local ? Promise.resolve(null) : offlineAudioBlob(s.queue[s.index].id)).then(body => {
+          if (mine !== source.generation || !resumeWanted || !playbackCanOutput()) return;
+          if (body) load(s.index, { startAt: media.currentTime || s.position, body, automatic: automaticTrack });
+          else void downloadedFallback(mine);
+        });
+        return;
+      }
       resumeWanted = false; set({ status: "paused", statusText: { error: getT().offline.unavailable } }); return;
     }
     const mine = source.generation;
@@ -588,17 +636,19 @@ export const usePlayer = create<PlayerState>((set, get) => {
     quality: saved.quality ?? "sd",
     autoRadio: saved.autoRadio ?? true,
 
-    playList: (tracks, start = 0) => {
+    playList: (tracks, start) => {
       if (!tracks.length) return;
-      const first = tracks[start] ?? tracks[0];
+      const first = tracks[start ?? 0] ?? tracks[0];
+      priority = new WeakSet<Track>();
+      heard.length = 0;
       const queueContext = crypto.randomUUID();
       if (get().shuffle) {
         const rest = tracks.filter((_, i) => i !== start);
-        set({ queue: [first, ...shuffled(rest)], queueContext, original: tracks.slice() });
+        set({ queue: start === undefined ? shuffled(tracks) : [first, ...shuffled(rest)], queueContext, original: tracks.slice() });
         load(0);
       } else {
         set({ queue: tracks.slice(), queueContext, original: null });
-        load(start);
+        load(start ?? 0);
       }
     },
 
@@ -618,6 +668,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
     playNext: (track) => {
       const s = get();
       if (!s.queue.length) return get().playList([track]);
+      track = { ...track };
+      priority.add(track);
       const insert = s.index + 1;
       set({
         queue: [...s.queue.slice(0, insert), track, ...s.queue.slice(insert)],
@@ -637,6 +689,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const s = get();
       if (i < 0 || i >= s.queue.length) return;
       const removed = s.queue[i];
+      priority.delete(removed);
       const queue = s.queue.filter((_, j) => j !== i);
       const original = s.original?.slice() ?? null;
       const originalIndex = removed && original ? original.indexOf(removed) : -1;
@@ -697,13 +750,21 @@ export const usePlayer = create<PlayerState>((set, get) => {
     next: () => {
       const s = get();
       if (s.index < s.queue.length - 1) return load(s.index + 1);
-      if (s.repeat === "all" && s.queue.length) return load(0);
-      if (s.autoRadio) void continueWithRadio();
+      if (s.repeat === "all" && s.queue.length) return wrap(false);
+      if (s.autoRadio && !useSession.getState().offline) void continueWithRadio();
     },
 
     prev: () => {
       const s = get();
-      if (s.position > 3 || s.index === 0) return get().seek(0);
+      if (s.shuffle && heard.length) {
+        if (heard.at(-1) === s.queue[s.index]) heard.pop();
+        while (heard.length) {
+          const index = s.queue.indexOf(heard.at(-1)!);
+          if (index >= 0) return load(index);
+          heard.pop();
+        }
+      }
+      if ((!s.shuffle && s.position > 3) || s.index === 0) return get().seek(0);
       load(s.index - 1);
     },
 
@@ -737,21 +798,27 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const s = get();
       const current = s.queue[s.index];
       if (!s.shuffle) {
-        const rest = s.queue.filter((_, i) => i !== s.index);
-        set({ shuffle: true, original: s.queue, queue: current ? [current, ...shuffled(rest)] : shuffled(rest), index: 0 });
+        const upcoming = s.queue.slice(s.index + 1);
+        const next = upcoming.filter(t => priority.has(t));
+        set({ shuffle: true, original: s.queue, queue: [...s.queue.slice(0, s.index + 1),
+          ...next, ...shuffled(upcoming.filter(t => !priority.has(t)))] });
         return;
       }
-      const remaining = new Map<Track, number>();
-      for (const track of s.queue) remaining.set(track, (remaining.get(track) ?? 0) + 1);
-      const take = (track: Track) => {
-        const count = remaining.get(track) ?? 0;
-        if (!count) return false;
-        remaining.set(track, count - 1);
-        return true;
-      };
-      const base = (s.original ?? s.queue).filter(take);
-      const extra = s.queue.filter(take);
-      const queue = [...base, ...extra];
+      // Restored snapshots have distinct object identities even for the same song.
+      const groups = new Map<string, Track[]>();
+      for (const track of s.queue) {
+        const group = groups.get(track.id);
+        if (group) group.push(track);
+        else groups.set(track.id, [track]);
+      }
+      const ordered: Track[] = [];
+      for (const track of s.original ?? s.queue) {
+        const item = groups.get(track.id)?.shift();
+        if (item) ordered.push(item);
+      }
+      for (const group of groups.values()) ordered.push(...group);
+      const queue = ordered.filter(t => !priority.has(t));
+      if (current) queue.splice(queue.indexOf(current) + 1, 0, ...s.queue.filter(t => priority.has(t)));
       set({ shuffle: false, original: null, queue, index: Math.max(0, current ? queue.indexOf(current) : 0) });
     },
 
@@ -813,6 +880,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
     warmUpcoming: () => { warmRetries = 0; if (warmTimer) { clearTimeout(warmTimer); warmTimer = null; } warmQueue(); },
     stopSession: () => {
+      heard.length = 0;
       recovery.cancelRetry();
       completePreload.clear(); source.replaceBlob();
       radioJob?.controller.abort(); manualRadio?.abort(); if (warmTimer) clearTimeout(warmTimer); source.advance(); source.loaded = null; resumeWanted = false;
@@ -882,7 +950,7 @@ function restorePlayback() {
       normalization.start(mediaFor(state.mediaKind), () => generation === source.generation && playbackCanOutput() && !sessionLost);
     }
   }
-  if (resumeWanted && (state.status === "error" || recovery.paused) && document.visibilityState !== "hidden" && recovery.tryForeground()) {
+  if (!useSession.getState().offline && resumeWanted && (state.status === "error" || recovery.paused) && document.visibilityState !== "hidden" && recovery.tryForeground()) {
     recordPlayback("player.unlock_recovery");
     if (recovery.paused) { recovery.paused = false; usePlayer.setState({ status: "error" }); }
     usePlayer.getState().toggle();

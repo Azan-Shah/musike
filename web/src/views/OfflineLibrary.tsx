@@ -13,7 +13,8 @@ import { useRouteScroll } from "../hooks/useRouteScroll";
 import { useT } from "../i18n";
 import { pauseOfflineNetwork, logoutOfflineData, offlineOwner, refreshOffline, offlineLibrarySnapshot } from "../lib/offlineDownloads";
 import { offlineSettings } from "../lib/offlineStore";
-import { setOfflineOutput } from "../lib/playbackSync";
+import { holdsOfflineLease, releaseOfflineLease, retryConnection } from "../lib/connectivity";
+import { setOfflineOutput, stageOfflineResume, type SharedPlayback } from "../lib/playbackSync";
 import { NOW_PLAYING_HASH, paths } from "../lib/routes";
 import { usePlayer } from "../player/player";
 import { useLibrary } from "../stores/library";
@@ -31,6 +32,7 @@ export default function OfflineLibrary() {
 export function OfflineExperience() {
   const t = useT(); const [error, setError] = useState(""); const [busy, setBusy] = useState(false); const [canPlay, setCanPlay] = useState(false);
   useShortcuts();
+  const leaseGeneration = useRef(0);
   const reconnectGeneration = useRef(0);
   useEffect(() => () => { reconnectGeneration.current++; }, []);
   const isMd = useMediaQuery(MD); const location = useLocation(); const navigate = useNavigate();
@@ -45,8 +47,25 @@ export function OfflineExperience() {
   }, []);
   useEffect(() => {
     let stopped = false; let unlock: (() => void) | undefined;
-    pauseOfflineNetwork(); setOfflineOutput(false); usePlayer.getState().suspendOutput();
+    pauseOfflineNetwork();
     const owner = offlineOwner();
+    if (owner && holdsOfflineLease(owner)) {
+      const generation = ++leaseGeneration.current;
+      setOfflineOutput(true); setCanPlay(true);
+      const player = usePlayer.getState();
+      if (player.mediaKind === "video" && player.queue.length) player.resumeOutput(player);
+      else player.warmUpcoming();
+      return () => {
+        // StrictMode replays setup immediately. Never tear down the surviving source in that replay.
+        const release = () => {
+          if (generation !== leaseGeneration.current) return;
+          setOfflineOutput(false); usePlayer.getState().suspendOutput(); releaseOfflineLease();
+        };
+        if (useSession.getState().offline) queueMicrotask(release);
+        else release();
+      };
+    }
+    setOfflineOutput(false); usePlayer.getState().suspendOutput();
     if (owner) void offlineSettings(owner).then(async settings => {
       if (stopped) return;
       if (!settings.eligible) { setError(t.offline.outputBlocked); return; }
@@ -60,28 +79,39 @@ export function OfflineExperience() {
     }).catch(() => setError(t.offline.storageUnavailable));
     return () => { stopped = true; setOfflineOutput(false); usePlayer.getState().suspendOutput(); unlock?.(); };
   }, []);
-  const reconnect = async () => {
-    if (busy) return;
-    const wasAllowed = canPlay; const stamp = ++reconnectGeneration.current; const owner = offlineOwner();
-    setBusy(true); setOfflineOutput(false); usePlayer.getState().suspendOutput(); setCanPlay(false);
+  useEffect(() => retryConnection(async () => {
+    const owner = offlineOwner();
+    if (!owner || !useSession.getState().offline) return;
+    const stamp = ++reconnectGeneration.current;
+    const current = () => stamp === reconnectGeneration.current && owner === offlineOwner() && useSession.getState().offline;
+    const p = usePlayer.getState();
+    const snapshot: SharedPlayback = { queue: p.queue, original: p.original, index: p.index, duration: p.duration,
+      position: p.position, status: p.wantsPlayback() ? "playing" : "paused", repeat: p.repeat, shuffle: p.shuffle, autoRadio: p.autoRadio };
+    setBusy(true); setOfflineOutput(false); p.suspendOutput();
     try {
       const info = await accountRequest<SessionInfo>("/api/auth/me");
-      if (stamp !== reconnectGeneration.current || owner !== offlineOwner()) return;
-      // Reload after authentication: module-level queue keys and the online output grant must be fresh.
-      if (!info.enabled || info.user?.id !== offlineOwner()) sessionStorage.removeItem("musike:user");
-      window.location.reload();
-    } catch {
-      if (stamp !== reconnectGeneration.current || !useSession.getState().offline || owner !== offlineOwner()) return;
-      setError(t.offline.onlineRequired); setBusy(false); setOfflineOutput(wasAllowed); setCanPlay(wasAllowed);
+      if (!current()) return;
+      if (!info.enabled || info.user?.id !== owner) {
+        sessionStorage.removeItem("musike:user");
+        window.dispatchEvent(new Event("musike:unauthorized")); window.location.reload(); return;
+      }
+      if (canPlay && snapshot.queue.length) stageOfflineResume(owner, snapshot);
+      useSession.setState({ ...info, offline: false });
+    } catch (error) {
+      if (!current()) return;
+      if (!(error as { network?: boolean }).network && ((error as { status?: number }).status ?? 0) < 500) {
+        window.dispatchEvent(new Event("musike:unauthorized")); return;
+      }
+      setBusy(false); setOfflineOutput(canPlay);
+      if (canPlay && snapshot.queue.length) p.resumeOutput(snapshot);
     }
-  };
-  useEffect(() => { const online = () => void reconnect(); addEventListener("online", online); return () => removeEventListener("online", online); }, [busy, canPlay]);
+  }), [canPlay]);
   return <div className="grain flex h-dvh flex-col bg-bg md:gap-2 md:p-2">
     <div className="flex min-h-0 flex-1 md:gap-2">
       <Rail />
       <main ref={main} className="scroll-area relative min-w-0 flex-1 overflow-y-auto pb-[calc(152px+env(safe-area-inset-bottom))] md:rounded-[20px] md:bg-surface-1 md:pb-0 md:ring-1 md:ring-line">
-        <section className="flex flex-wrap items-center gap-3 px-4 pt-4 md:px-6"><p className="text-sm font-semibold text-fg-2">{t.offline.mode}</p>
-          <button type="button" className="button-secondary" disabled={busy} onClick={() => void reconnect()}>{t.offline.reconnect}</button>
+        <section className="flex flex-wrap items-center gap-3 px-4 pt-4 md:px-6"><p className="text-sm font-semibold text-fg-2">{busy ? t.offline.reconnecting : t.offline.mode}</p>
+
           <button type="button" className="button-secondary" onClick={() => { localStorage.setItem("musike:logout-pending", "1"); setOfflineOutput(false); usePlayer.getState().stopSession(); void logoutOfflineData().then(() => locationReload()).catch(() => setError(t.offline.storageUnavailable)); }}>{t.features.logout}</button>
           <button type="button" className="button-secondary md:hidden" onClick={() => useUi.getState().setSettingsOpen(true)}>{t.nav.settings}</button>
           {error && <p role="alert" className="w-full text-sm text-danger">{error}</p>}

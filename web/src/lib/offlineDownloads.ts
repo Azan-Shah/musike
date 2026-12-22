@@ -4,7 +4,7 @@ import { getT } from "../i18n";
 import { useOffline, type DownloadProgress } from "../stores/offline";
 import { useSession } from "../stores/session";
 import type { Library, Playlist, Track } from "./types";
-import { BUDGETS, MAX_AUDIO, MIB, allowOfflineTrack, offlineIdentity, offlineSettings, offlineSummary, readOfflineLibrary, saveOfflineLibrary, purgeOfflineOwner, offlineAudioEntry, readOfflineAudio, removeOfflineTrack, removeOfflinePin, saveOfflineAudio, touchOfflineAudio, trimOfflineAudio, writeOfflinePin } from "./offlineStore";
+import { BUDGETS, MAX_AUDIO, MIB, queueSong, finishSong, unprotectSong, allowOfflineTrack, offlineIdentity, offlineSettings, offlineSummary, readOfflineLibrary, saveOfflineLibrary, purgeOfflineOwner, offlineAudioEntry, readOfflineAudio, removeOfflineTrack, removeOfflinePin, saveOfflineAudio, touchOfflineAudio, trimOfflineAudio, writeOfflinePin } from "./offlineStore";
 
 const OWNER = "musike:offline-owner";
 export const offlineOwner = () => { try { return sessionStorage.getItem("musike:user") || null; } catch { return null; } };
@@ -32,7 +32,7 @@ function songProgress(track: Track, patch: Partial<DownloadProgress>) {
   }
   useOffline.setState({ songs: [...songJobs.values()].map(job => job.progress) });
 }
-let pendingPin: Playlist | null = null;
+const pendingPins = new Map<string, Playlist>();
 let running = false;
 const notify = (message = "changed") => { if (typeof BroadcastChannel !== "undefined") { const channel = new BroadcastChannel("musike-offline"); channel.postMessage(message); channel.close(); } };
 let refreshRevision = 0;
@@ -76,7 +76,7 @@ export async function setOfflineBudget(mib: number, enabled: boolean) {
   const owner = offlineOwner(); if (!owner || !BUDGETS.includes(mib as typeof BUDGETS[number])) return;
   cancelOfflineDownloads();
   await offlineSettings(owner, { enabled, budget: mib * MIB });
-  if (enabled) await navigator.storage?.persist?.().catch(() => false);
+  if (enabled) { await navigator.storage?.persist?.().catch(() => false); await resumeDownloads(); }
   await trimOfflineAudio(owner); await refreshOffline(); notify();
 }
 export function cancelOfflineDownloads() {
@@ -84,8 +84,9 @@ export function cancelOfflineDownloads() {
   controller?.abort();
   controller = null;
   recent = null;
-  pendingPin = null;
+  pendingPins.clear();
   requested.clear();
+  unreadable.clear();
   songJobs.clear();
   songOwner = null;
   explicitActive = undefined;
@@ -94,7 +95,7 @@ export function cancelOfflineDownloads() {
 export function pauseOfflineNetwork() {
   controller?.abort();
   recent = null;
-  pendingPin = null;
+  pendingPins.clear();
 }
 /** No range response, opaque response, HTML or video MIME can become a downloaded song. */
 export async function fetchCompleteAudio(id: string, signal: AbortSignal, transport: typeof fetch = fetch, progress?: (bytes: number, total: number | null) => void, traceId?: string): Promise<Blob> {
@@ -104,23 +105,38 @@ export async function fetchCompleteAudio(id: string, signal: AbortSignal, transp
   const type = response.headers.get("content-type") ?? "";
   const length = Number(response.headers.get("content-length"));
   if (response.status === 401) window.dispatchEvent(new Event("musike:unauthorized"));
-  if (response.status !== 200 || response.redirected || !type.startsWith("audio/") || !response.body || Number(response.headers.get("content-length")) > MAX_AUDIO) { await response.body?.cancel(); throw new Error("audio"); }
+  if (response.status !== 200 || response.redirected || response.headers.has("content-range") ||
+      !type.toLowerCase().startsWith("audio/") || !response.body || length > MAX_AUDIO) {
+    await response.body?.cancel().catch(() => {});
+    if (response.status >= 500 || [408, 429].includes(response.status)) throw new Error("transient");
+    throw new Error(length > MAX_AUDIO ? "limit" : response.status >= 400 ? "unavailable" : "audio");
+  }
   const reader = response.body.getReader(); const chunks: Uint8Array<ArrayBuffer>[] = []; let bytes = 0;
   try {
     for (;;) { const { done, value } = await reader.read(); if (done) break; bytes += value.length; progress?.(bytes, length > 0 ? length : null); if (bytes > MAX_AUDIO) throw new Error("limit"); chunks.push(new Uint8Array(value)); }
   } finally { await reader.cancel().catch(() => {}); }
-  if (!bytes || length > 0 && bytes !== length || signal.aborted) throw new Error("audio");
+  if (!bytes || length > 0 && bytes !== length || signal.aborted) throw new Error("incomplete");
   return rememberResponseLoudness(new Blob(chunks, { type }), response);
+}
+// A decode failure must not keep sending the player back to the same Blob.
+// Keep the old bytes until a validated full replacement commits.
+const unreadable = new Set<string>();
+export function markUnreadable(track: Track) {
+  const owner = offlineOwner();
+  if (!owner) return;
+  if (unreadable.size >= 100) unreadable.delete(unreadable.values().next().value!);
+  unreadable.add(owner + ":" + track.id);
 }
 export async function offlineAudioBlob(id: string) {
   const owner = offlineOwner(); if (!owner || typeof indexedDB === "undefined") return null;
+  if (unreadable.has(owner + ":" + id)) return null;
   try { return await readOfflineAudio(owner, id); } catch { return null; }
 }
 export async function offlineAudioUrl(id: string) {
   const owner = offlineOwner(); if (!owner || typeof indexedDB === "undefined") return null;
-  try { const blob = await readOfflineAudio(owner, id); return blob ? URL.createObjectURL(blob) : null; } catch { return null; }
+  try { const blob = await offlineAudioBlob(id); return blob ? URL.createObjectURL(blob) : null; } catch { return null; }
 }
-/** Explicit click queues a bounded unpinned audio download; it never starts playback. */
+/** Explicit click queues a bounded, protected audio download; it never starts playback. */
 export async function downloadOfflineTrack(track: Track) {
   const owner = offlineOwner(); if (!owner || useSession.getState().offline) throw new Error(getT().offline.onlineRequired);
   if (songOwner && songOwner !== owner) cancelOfflineDownloads();
@@ -131,6 +147,8 @@ export async function downloadOfflineTrack(track: Track) {
   if (!enabled) throw new Error(getT().offline.enableFirst);
   if (requested.has(track.id) || explicitActive === track.id) return;
   if (requested.size >= 100) throw new Error(getT().offline.downloadQueueFull);
+  if (!await queueSong(owner, track)) throw new Error(getT().offline.downloadQueueFull);
+  if (stamp !== generation || owner !== offlineOwner() || requested.has(track.id) || explicitActive === track.id) return;
   requested.set(track.id, track);
   songProgress(track, { status: "queued", bytes: 0, total: null });
   void drain();
@@ -161,7 +179,7 @@ export async function retainPreloadedAudio(track: Track, blob: Blob) {
   if ((songOwner === owner && explicitActive === track.id) || preparedWrites.has(key) || preparedWrites.size >= 3) return;
   const work = (async () => {
     try {
-      if (await saveOfflineAudio(owner, track, blob) && owner === offlineOwner()) { void refreshOffline(); notify(); }
+      if (await saveOfflineAudio(owner, track, blob) && owner === offlineOwner()) { unreadable.delete(key); void refreshOffline(); notify(); }
     } catch { /* Playback never waits for persistence. */ }
   })();
   preparedWrites.set(key, work);
@@ -173,12 +191,16 @@ export async function touchDownloadedAudio(id: string) {
 }
 export async function pinOfflinePlaylist(playlist: Playlist) {
   const owner = offlineOwner(); if (!owner || useSession.getState().offline) return;
+  const stamp = generation;
   const summary = await offlineSummary(owner);
+  if (stamp !== generation || owner !== offlineOwner()) return;
   if (!summary.settings.enabled) { useOffline.setState({ error: getT().offline.enableFirst }); return; }
   const old = summary.pins.find(p => p.id === playlist.id);
+  const target = new Set(playlist.tracks.map(track => track.id));
+  await offlineSettings(owner, { paused: false, deleted: (summary.settings.deleted ?? []).filter(id => !target.has(id)) });
   await writeOfflinePin({ owner, id: playlist.id, playlist: old?.playlist ?? { ...playlist, tracks: [] }, pending: playlist, error: "" });
-  await offlineSettings(owner, { deleted: (summary.settings.deleted ?? []).filter(id => !playlist.tracks.some(t => t.id === id)) });
-  pendingPin = playlist; recent = null; await refreshOffline(); void drain();
+  if (stamp !== generation || owner !== offlineOwner()) return;
+  pendingPins.set(playlist.id, playlist); recent = null; await refreshOffline(); void drain();
 }
 export async function unpinOfflinePlaylist(id: string) {
   const owner = offlineOwner(); if (!owner) return;
@@ -202,6 +224,7 @@ async function drain() {
   running = true; const stamp = generation; useOffline.setState({ busy: true, error: "" });
   const current = () => stamp === generation && owner === offlineOwner();
   const items = new Map<string, DownloadProgress>();
+  let batch = false;
   let activeId: string | undefined;
   let explicit: Track | undefined;
   let job: SongJob | undefined;
@@ -214,7 +237,7 @@ async function drain() {
     if (explicit) {
       const result = items.get(explicit.id);
       if (result) songProgress(explicit, result);
-    } else useOffline.setState({ progress: [...items.values()] });
+    } else if (batch) useOffline.setState({ progress: [...items.values()] });
   }
   function progress(id: string, patch: Partial<DownloadProgress>) {
     const item = items.get(id);
@@ -225,9 +248,10 @@ async function drain() {
   try {
     const settings = await offlineSettings(owner);
     if (!current() || offlineNetworkUnavailable()) return;
-    if (!settings.enabled) { cancelOfflineDownloads(); return; }
-    const playlist = pendingPin;
-    pendingPin = null;
+    if (!settings.enabled || settings.paused) { cancelOfflineDownloads(); return; }
+    const playlist = pendingPins.values().next().value;
+    batch = !!playlist;
+    if (playlist) pendingPins.delete(playlist.id);
     explicit = playlist || songOwner !== owner ? undefined : requested.values().next().value;
     if (!playlist && songOwner && songOwner !== owner) requested.clear();
     if (explicit) {
@@ -239,47 +263,87 @@ async function drain() {
     const tracks = playlist?.tracks ?? (track ? [track] : []);
     for (const item of tracks) items.set(item.id, { id: item.id, title: item.title, status: "queued", bytes: 0, total: null });
     flush();
-    for (const item of tracks) {
-      if (!current()) return;
-      activeId = item.id;
-      controller = new AbortController();
-      await preparedWrites.get(`${owner}:${item.id}`);
-      if (!current()) return;
-      const cached = await offlineAudioEntry(owner, item.id);
-      if (!current()) return;
-      if (!cached) {
-        progress(item.id, { status: "downloading" });
-        if (explicit) flush();
-        let firstByte = true;
-        const started = Date.now();
-        const blob = await fetchCompleteAudio(item.id, controller.signal, fetch, (bytes, total) => {
-          if (firstByte && bytes && job && current()) {
-            firstByte = false;
-            recordPlayback("download.first_byte", { videoId: item.id, traceId: job.traceId, ms: Date.now() - started });
-          }
-          progress(item.id, { bytes, total });
-        }, job?.traceId);
-        if (!current()) return;
-        if (!await saveOfflineAudio(owner, item, blob, playlist ? 0 : Date.now())) throw new Error("budget");
-        if (!current()) return;
-        progress(item.id, { status: "ready", bytes: blob.size, total: blob.size });
-        if (playlist && Date.now() - lastSummaryAt >= 1000) { await refreshOffline(); lastSummaryAt = Date.now(); }
-      } else {
-        if (!playlist) await touchOfflineAudio(owner, item.id);
-        progress(item.id, { status: "ready", bytes: cached.bytes, total: cached.bytes });
+    let round = tracks;
+    let failed = false;
+    for (let attempt = 0; round.length && attempt <= 3; attempt++) {
+      const retry: Track[] = [];
+      if (attempt) {
+        controller = new AbortController();
+        const signal = controller.signal;
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 500 * 2 ** (attempt - 1));
+          signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+        });
+        if (!current() || signal.aborted) return;
       }
-      if (job && current()) recordPlayback("download.ready", { videoId: item.id, traceId: job.traceId, ms: Date.now() - job.queuedAt,
-        reason: cached ? "stored" : "committed" });
+      for (const item of round) {
+        if (!current() || offlineNetworkUnavailable()) return;
+        activeId = item.id;
+        controller = new AbortController();
+        const signal = controller.signal;
+        try {
+          await preparedWrites.get(owner + ":" + item.id);
+          if (!current() || signal.aborted) return;
+          const cached = await offlineAudioEntry(owner, item.id);
+          const local = cached && await offlineAudioBlob(item.id);
+          if (!current() || signal.aborted) return;
+          let bytes: number;
+          if (local) {
+            if (explicit) await finishSong(owner, item.id, true);
+            else if (!playlist) await touchOfflineAudio(owner, item.id);
+            bytes = local.size;
+          } else {
+            progress(item.id, { status: "downloading", bytes: 0, total: null, reason: undefined });
+            if (explicit) flush();
+            let firstByte = true;
+            const started = Date.now();
+            const blob = await fetchCompleteAudio(item.id, signal, fetch, (bytes, total) => {
+              if (firstByte && bytes && job && current()) {
+                firstByte = false;
+                recordPlayback("download.first_byte", { videoId: item.id, traceId: job.traceId, ms: Date.now() - started });
+              }
+              progress(item.id, { bytes, total });
+            }, job?.traceId);
+            if (!current() || signal.aborted) return;
+            if (!await saveOfflineAudio(owner, item, blob, playlist ? 0 : Date.now(), !!explicit)) throw new Error("budget");
+            unreadable.delete(owner + ":" + item.id);
+            bytes = blob.size;
+          }
+          if (!current()) return;
+          progress(item.id, { status: "ready", bytes, total: bytes, reason: undefined });
+          if (playlist && Date.now() - lastSummaryAt >= 1000) { await refreshOffline(); lastSummaryAt = Date.now(); }
+          if (job) recordPlayback("download.ready", { videoId: item.id, traceId: job.traceId, ms: Date.now() - job.queuedAt,
+            reason: local ? "stored" : "committed" });
+        } catch (error) {
+          if (!current() || signal.aborted || offlineNetworkUnavailable()) return;
+          const e = error as Error;
+          const timeout = e.name === "TimeoutError" || e.name === "AbortError";
+          const network = e.name === "TypeError" || e.name === "NetworkError" || e.message === "transient";
+          if (attempt < 3 && (timeout || network || e.message === "incomplete")) {
+            retry.push(item);
+            progress(item.id, { status: "queued", bytes: 0, total: null });
+            continue;
+          }
+          failed = true;
+          const f = getT().offline;
+          const reason = e.message === "budget" || e.name === "QuotaExceededError" ? f.budgetFull :
+            timeout ? f.timeout : network ? f.network : e.message === "limit" ? f.tooLarge :
+            e.message === "unavailable" ? f.unavailableAudio : e.message === "audio" || e.message === "incomplete" ?
+            f.invalid : e.name.endsWith("Error") && e.name !== "Error" ? f.storageUnavailable : f.incomplete;
+          progress(item.id, { status: "failed", reason });
+          useOffline.setState({ error: reason });
+          recordPlayback("download.failed", { videoId: item.id, traceId: job?.traceId, reason: timeout ? "timeout" :
+            network ? "network" : e.message === "budget" ? "budget" : "incomplete" });
+          if (explicit) await finishSong(owner, item.id, false);
+        }
+      }
+      round = retry;
     }
-    if (playlist && current()) await writeOfflinePin({ owner, id: playlist.id, playlist, pending: null, error: "" });
-  } catch (e) {
+    if (playlist && current() && !failed) await writeOfflinePin({ owner, id: playlist.id, playlist, pending: null, error: "" });
+  } catch {
     if (current()) {
-      if (activeId) progress(activeId, { status: "failed" });
-      const budget = (e as Error).message === "budget";
-      if (job) recordPlayback("download.failed", { videoId: activeId, traceId: job.traceId, ms: Date.now() - job.queuedAt,
-        reason: budget ? "budget" : controller?.signal.aborted ? "interrupted" : "incomplete" });
-      const error = budget ? getT().offline.budgetFull : getT().offline.incomplete;
-      useOffline.setState({ error });
+      if (activeId) progress(activeId, { status: "failed", reason: getT().offline.storageUnavailable });
+      useOffline.setState({ error: getT().offline.storageUnavailable });
     }
   } finally {
     flush();
@@ -288,7 +352,7 @@ async function drain() {
     controller = null;
     useOffline.setState({ busy: false });
     if (current()) { void refreshOffline(); notify(); }
-    if (recent || pendingPin || requested.size) void drain();
+    if (recent || pendingPins.size || requested.size) void drain();
   }
 }
 globalThis.window?.addEventListener?.("online", () => { if (requested.size) void drain(); });
@@ -297,10 +361,43 @@ useSession.subscribe?.((state, previous) => {
     cancelOfflineDownloads();
     useOffline.setState({ summary: null, error: "" });
   } else if (state.offline && !previous.offline) pauseOfflineNetwork();
-  else if (!state.offline && previous.offline && requested.size) void drain();
 });
 
-/** An interrupted pin remains checkpointed. Resumption is an explicit user action. */
+export async function pauseDownloads() {
+  const owner = offlineOwner();
+  cancelOfflineDownloads();
+  if (owner) { await offlineSettings(owner, { paused: true }); await refreshOffline(); }
+}
+export async function resumeDownloads(manual = false) {
+  const owner = offlineOwner();
+  if (!owner || offlineNetworkUnavailable()) return;
+  const stamp = generation;
+  const summary = await offlineSummary(owner);
+  if (!summary.settings.enabled || (summary.settings.paused && !manual)) {
+    if (stamp === generation && owner === offlineOwner()) await refreshOffline();
+    return;
+  }
+  if (manual) await offlineSettings(owner, { paused: false });
+  if (stamp !== generation || owner !== offlineOwner() || offlineNetworkUnavailable()) return;
+  for (const pin of summary.pins) if (pin.pending) pendingPins.set(pin.id, pin.pending);
+  songOwner = owner;
+  for (const track of summary.settings.pendingSongs ?? []) {
+    if (explicitActive === track.id || requested.has(track.id)) continue;
+    requested.set(track.id, track);
+    songProgress(track, { status: "queued", bytes: 0, total: null });
+  }
+  if (manual) for (const { track, progress } of [...songJobs.values()]) {
+    if (progress.status === "failed" && stamp === generation && owner === offlineOwner()) await downloadOfflineTrack(track);
+  }
+  if (requested.size || pendingPins.size) void drain();
+  await refreshOffline();
+}
+export async function releaseDownload(id: string) {
+  const owner = offlineOwner();
+  if (owner) { await unprotectSong(owner, id); await refreshOffline(); notify(); }
+}
+
+/** Pending snapshots resume as captured. Changing the target requires an explicit update. */
 export const playlistRevision = (p: Playlist) => JSON.stringify([p.name, p.tracks.map(t => [t.id, t.title, t.artist])]);
 
 /** Only this browser installation is purged; no other device download receives a tombstone. */
