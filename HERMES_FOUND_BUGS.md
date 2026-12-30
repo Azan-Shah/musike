@@ -34,6 +34,7 @@ below includes reproduction steps and captured evidence.
 | BUG-023 | Persistent audio-only offline music and storage budget | IMPLEMENTED IN SOURCE — offline/storage/auth fixtures pass; real PWA acceptance pending | 2026-11-20 |
 | BUG-024 | Compact mobile playlist import presentation | RESOLVED IN SOURCE — existing bottom-sheet scrolling retained; visual acceptance pending | 2026-11-20 |
 | BUG-035 | YouTube history start_failed leaves the cached client poisoned until restart | HERMES FIX — self-heal on start_failed; prod deploy + live sync acceptance pending | 2026-11-24 |
+| BUG-036 | APK (Android app) registers in the online devices list as "Chrome Android" instead of the phone's device name | OPEN — APK only; reported 2026-12-30 by Hermes | 2026-12-30 |
 ---
 
 > Current dispositions are in the index and the dated follow-up below. Original reports retain their historical wording/status as evidence. “Resolved in source” does not certify a live provider, tunnel or physical-device acceptance test.
@@ -1243,3 +1244,43 @@ REVIEW REQUESTED — focus: (1) the 60-second backoff constant (vs 5 minutes for
 ## 7 December 2026 — remediation verification
 
 Playback room writes now commit before publication, with fault fixtures for claim and acknowledgement retry. The matched web/player release also adds owner-scoped Library refresh, in-playlist search, and finer cache admission. The existing locked-screen and provider acceptance items remain tracked for physical staging. See the December 7 sections of TEST-RESULTS.md and ACCEPTANCE-CHECKLIST.md for the exact local checks.
+
+## BUG-036 — APK: online device shows as "Chrome Android" instead of the device name
+
+**Status:** OPEN — reported 2026-12-30 by the Hermes agent. **Scope: Android APK only** (the private APK wrapper, `android/` + the `android`-gated web hooks). Browser/PWA behaviour should stay as it is.
+**Severity:** Low–Medium — labelling only, no playback or auth effect, but it makes the APK indistinguishable from the browser in the devices list (and from any other Android device), which matters when choosing the output device.
+**Found:** 2026-12-30, on the first signed private build (build 1, `Musike-1.5.1-1.apk`, versionCode 1) installed on the owner's Samsung A07 (Android 15).
+**Surface:** `web/src/lib/playbackSync.ts` → `deviceName()` (≈ line 301), the label sent to `POST /api/playback/devices` as `name` (line 217); native side `android/app/src/main/java/live/machan/music/Main.kt` (no device label exported today).
+
+### Observed behaviour
+
+- After installing the APK on the Samsung A07 and signing in with the owner's account, the online-devices list shows the APK as **"Chrome Android"** — a new row beside the existing browser/PWA row.
+- It does not show the phone's device name (e.g. the Samsung device name / model such as `SM-A075F`).
+
+### Root cause
+
+`deviceName()` builds the label from `navigator.userAgent`:
+
+```ts
+const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
+const os = /Android/.test(ua) ? "Android" : ...;
+const model = /Android[^;)]*;\s*([^;)]+?)(?:\s+Build\/[^;)]+)?\)/.exec(ua)?.[1]?.trim();
+return model && model !== "K" && !/^(?:wv|Mobile)$/i.test(model) ? `${model} ${browser} ${os}`.slice(0, 40) : `${browser} ${os}`;
+```
+
+Android WebView sends a UA with model reduction (`Linux; Android 10; K`; the WebView `wv` token), so `model` resolves to `"K"` — deliberately rejected by `model !== "K"` — and the fallback `${browser} ${os}` produces **"Chrome Android"**. The wrapper never supplies a device label and keeps the default WebView UA, so the APK can never present its own name. This is the same generic-label class as BUG-030 (which explicitly notes "no rename feature") — this report is not a rename request, it is asking the APK to identify itself correctly.
+
+### Requested behaviour
+
+In the APK, the registered device `name` should be the phone's actual device name (or at least the model, e.g. `SM-A075F`), not `"Chrome Android"`.
+
+Suggested route (native bridge, minimal web change):
+- Kotlin side (`Main.kt`): resolve a device label once — user-assigned device name where readable (`Settings.Global.DEVICE_NAME`, fallback `Settings.Secure` "bluetooth_name"), else `Build.MANUFACTURER`/`Build.MODEL` — and publish it to the web layer the same way other bridge data goes (`emit({ device: "..." })` on attach, or answer a `device` op).
+- Web side: in `deviceName()`, when `android` is true and a bridge label is present, return it (keep the existing UA heuristic as fallback), so the label sent to `/api/playback/devices` is the device name.
+- Alternative (not preferred): set a custom WebView `userAgentString` containing the model — UA reduction may still strip it and it affects every request's UA.
+
+### Notes / acceptance
+
+- Scope is the APK only; do not change the browser/PWA name calculation.
+- Changing the display label must not change the installation identity (`clientId` / `instanceId` / Web Lock ownership) — only the `name` field.
+- Accept when: fresh APK install on the A07 → devices list shows the device name/model, not "Chrome Android"; the PWA row is unchanged; playback/transfer across both rows still works.
