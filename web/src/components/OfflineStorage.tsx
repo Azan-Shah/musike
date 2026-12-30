@@ -1,3 +1,4 @@
+import { android, reserve, send } from "../native/bridge";
 import { useListPage } from "../hooks/useListPage";
 import { ListPager } from "./ListPager";
 import { syncOfflineLibrary } from "../stores/library";
@@ -28,10 +29,16 @@ export function OfflineStorage() {
   const run = async (work: () => Promise<unknown>) => { setWorking(true); try { await work(); } catch { useOffline.setState({ error: f.storageUnavailable }); } finally { setWorking(false); } };
   return <section className="my-4 flex flex-col gap-3 rounded-panel bg-surface-2 p-4 text-sm" aria-label={f.title}>
     <h2 className="font-semibold">{f.title}</h2>
-    <p className="text-fg-2">{f.notice}</p>
+    {android ? <>
+      <p>Saved songs stay on this phone for other signed-in accounts. Recent cache clears on logout. Mobile data is allowed.</p>
+      <label>Keep free <select className="bg-surface-1 px-3 py-2" defaultValue={reserve()/1024**3} onChange={e => localStorage.setItem("musike:reserve",e.target.value)}>
+        {[1,2,5,10,15,20].map(n => <option key={n} value={n}>{n} GiB</option>)}
+      </select></label>
+      <button className="button-secondary" onClick={() => send("export")}>Export Android playback log</button>
+    </> : <><p className="text-fg-2">{f.notice}</p>
     <label className="flex flex-wrap items-center gap-3">{f.budget}<select className="h-11 rounded-full bg-surface-1 px-4 ring-1 ring-line-strong" value={budget} disabled={working || offline} onChange={e => {
       const mib = Number(e.target.value); setBudget(mib); if (state.summary?.settings.enabled) void run(() => setOfflineBudget(mib, true));
-    }}>{BUDGETS.map(n => <option value={n} key={n}>{n === 512 ? "512 MiB" : `${n / 1024} GiB`}</option>)}</select></label>
+    }}>{BUDGETS.map(n => <option value={n} key={n}>{n === 512 ? "512 MiB" : `${n / 1024} GiB`}</option>)}</select></label></>}
     <div className="flex flex-wrap gap-2">
       <button type="button" className="button-secondary" disabled={working || offline} onClick={() => void run(async () => { const enabled = !state.summary?.settings.enabled; await setOfflineBudget(budget, enabled); if (enabled) await syncOfflineLibrary(); })}>{state.summary?.settings.enabled ? f.disable : f.enable}</button>
       <button type="button" className="button-secondary" disabled={working} onClick={() => void run(clearOfflineRecents)}>{f.clear}</button>
@@ -41,7 +48,7 @@ export function OfflineStorage() {
           {failures ? f.failedRetry : f.resumeAll}
         </button>}
     </div>
-    <p>{f.audioUsage}: {size(state.summary?.bytes ?? 0)} / {size(state.summary?.settings.budget ?? budget * MIB)}</p>
+    <p>{f.audioUsage}: {size(state.summary?.bytes ?? 0)}{!android && " / " + size(state.summary?.settings.budget ?? budget * MIB)}</p>
     <p>{f.siteUsage}: {state.siteUsage === null ? "—" : size(state.siteUsage)}</p><p className="text-xs text-fg-2">{f.siteNote}</p>
     {state.summary?.settings.enabled && <p className="text-xs text-fg-2">{state.persistent ? f.persistence : f.temporary}</p>}
     {progress.length > 0 && <div role="status" className="flex flex-col gap-2">

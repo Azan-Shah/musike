@@ -1,0 +1,28 @@
+plugins {
+    id 'com.android.application' version '8.8.2'
+    id 'org.jetbrains.kotlin.android' version '2.1.10'
+}
+android {
+    namespace 'live.machan.music'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'live.machan.music'
+        minSdk 31
+        targetSdk 35
+        versionCode = (project.findProperty('buildNumber') ?: '1').toInteger()
+        versionName "1.5.1-${versionCode}"
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    sourceSets.main.assets.srcDir('../../web/dist')
+    androidResources { noCompress += ['woff2'] }
+}
+dependencies {
+    implementation 'androidx.media3:media3-exoplayer:1.5.1'
+    implementation 'androidx.media3:media3-session:1.5.1'
+    implementation 'androidx.media3:media3-ui:1.5.1'
+    implementation 'androidx.webkit:webkit:1.12.1'
+}

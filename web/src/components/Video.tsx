@@ -1,3 +1,4 @@
+import { android, send } from "../native/bridge";
 import { ArrowsInIcon, ArrowsOutIcon, ArrowsOutSimpleIcon, CornersInIcon, CornersOutIcon, XIcon } from "@phosphor-icons/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
@@ -68,7 +69,8 @@ export function VideoSlot({
       onDoubleClick={expandable ? openTheater : undefined}
       className={cn("group/video relative overflow-hidden bg-black", className)}
     >
-      <div ref={ref} className="absolute inset-0" />
+      <div ref={ref} className={android ? "absolute inset-x-0 top-12 bottom-0" : "absolute inset-0"} />
+      {android && <button className="absolute left-2 top-2 rounded-full bg-black/55 px-3 py-2 text-white" onClick={() => send("pip")}>PiP</button>}
       {expandable && (
         <button
           type="button"

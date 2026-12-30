@@ -1,3 +1,4 @@
+import { android } from "../native/bridge";
 import { normalizationOf, type Normalization } from "../lib/audioNormalizationCore";
 import { getT } from "../i18n";
 import { responseFailure, recordPlayback } from "../lib/playbackDiagnostics";
@@ -15,6 +16,7 @@ export async function accountRequest<T>(url: string, body?: unknown, method?: st
   const failure = responseFailure(response);
   if (failure && !response.headers.get("content-type")?.includes("json")) {
     await response.body?.cancel(); recordPlayback("account.error", { reason: failure, status: response.status });
+    if (android && (response.status === 403 || response.status >= 500)) throw Object.assign(new Error("Service unavailable. Check your network or region."), {network:true});
     throw new Error(failure === "authentication" || failure === "edge_challenge" ? getT().features.authExpired : getT().features.unexpectedResponse);
   }
   let data: any;

@@ -1,3 +1,4 @@
+import { android } from "../native/bridge";
 import { recordPlayback } from "./playbackDiagnostics";
 import { playbackCommand } from "./playbackCommands";
 import { rememberOutput } from "./offlineDownloads";
@@ -312,7 +313,7 @@ export function startPlaybackSync(store: Store) {
   const show = (event: PageTransitionEvent) => {
     if (event.persisted && !dispose) dispose = attachPlaybackSync(store, crypto.randomUUID());
   };
-  addEventListener("pagehide", hide);
+  if (!android) addEventListener("pagehide", hide);
   addEventListener("pageshow", show);
   return () => {
     hide();

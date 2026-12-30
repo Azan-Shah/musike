@@ -263,3 +263,6 @@ Checked boxes below refer to automated fixtures/build checks performed for this 
 - [ ] Interrupt a playlist and a single download, close the browser, reopen, then repeat using Pause downloads. Test one unavailable item among valid tracks, retry, exact success counts, bounded quota, release of manual protection, clear recents, playlist updates and logout purge.
 - [ ] With shuffle enabled use Play, first-row selection, Home, Albums, Favorites, History, Downloads, manual Play Next, Previous, repeat cycles and a two-account Jam. Confirm guest restrictions, same room order, and continuity on toggle. Verify matching foreground and TV focus styling.
 - [ ] Confirm live provider streams, production image, gateway headers, health, login, active installation, database and browser storage persistence on the actual deployment.
+
+## 30 December 2026 • Private Android build
+The owner authorized Android source alongside the web app. The bundled UI delegates playback to a Media3 service via an origin-restricted bridge. Existing server and production deployment files are unchanged. See HERMES_PCM0267.md for isolated assembly, private signing, owner-only acceptance checks, deferred Cast and device limitations. Earlier native retirement notes describe the pre-Android baseline.

@@ -1,3 +1,4 @@
+import { android } from "./native/bridge";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import { lazy, Suspense, StrictMode } from "react";
@@ -10,7 +11,7 @@ import "./styles.css";
 import "./tv/tv.css";
 import { installTvMode } from "./tv/tvMode";
 
-registerSW({ immediate: true });
+if (!android) registerSW({ immediate: true });
 // Target only the obsolete opaque artwork cache; preserve downloads, preferences and accounts.
 if ("caches" in window) void caches.delete("artwork").catch(() => {});
 

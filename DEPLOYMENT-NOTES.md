@@ -290,3 +290,6 @@ Platform removal remains the separate Hermes runbook; until executed, native/Ele
 ## 22 December 2026 • Musike offline and shuffle
 
 Follow HERMES-DEPLOYMENT.md for this package. Deploy the paired web and server sources together with the existing Dockerfile. The example Compose file references a registry image. Building a local image alone will not change that reference. Keep existing origin, installation identity, private volumes, approved tool wrapper and secrets. Never clear site storage during upgrade. There is no new environment setting, database migration, endpoint or runtime dependency. Revisit previously unprotected individual songs using Download song to protect them. Rollback should preserve IndexedDB v2. Older code can ignore the new manual and pause flags, so avoid clearing recents or lowering budgets after rollback.
+
+## 30 December 2026 • Private Android build
+The owner authorized Android source alongside the web app. The bundled UI delegates playback to a Media3 service via an origin-restricted bridge. Existing server and production deployment files are unchanged. See HERMES_PCM0267.md for isolated assembly, private signing, owner-only acceptance checks, deferred Cast and device limitations. Earlier native retirement notes describe the pre-Android baseline.

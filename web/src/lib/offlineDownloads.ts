@@ -1,3 +1,5 @@
+import { android, clearNative } from "../native/bridge";
+import { claimDeviceDownloads } from "./offlineStore";
 import { recordPlayback } from "./playbackDiagnostics";
 import { normalizationOf, rememberResponseLoudness, type Normalization } from "./audioNormalizationCore";
 import { getT } from "../i18n";
@@ -47,10 +49,11 @@ export async function refreshOffline() {
     if (current()) useOffline.setState({ summary, siteUsage: estimate?.usage ?? null, persistent: persistent ?? false });
   } catch { if (current()) useOffline.setState({ error: getT().offline.storageUnavailable }); }
 }
-export function forgetOfflineAccount() { cancelOfflineDownloads(); localStorage.removeItem(OWNER); }
+export function forgetOfflineAccount() { if (android) clearNative(); cancelOfflineDownloads(); localStorage.removeItem(OWNER); }
 export async function rememberOfflineAccount(id: string, name: string, normalization?: Normalization) {
   try {
     if (offlineOwner() !== id) return;
+    if (android) await claimDeviceDownloads(id);
     await offlineSettings(id, { name, normalization: normalizationOf(normalization) });
     if (offlineOwner() === id) localStorage.setItem(OWNER, id);
   } catch {}
@@ -211,6 +214,7 @@ export async function clearOfflineRecents() {
   cancelOfflineDownloads(); await trimOfflineAudio(owner, true); await refreshOffline(); notify();
 }
 export async function logoutOfflineData() {
+  if (android) clearNative();
   const owner = offlineOwner(); cancelOfflineDownloads();
   // Remove the offline entry point before cleanup; a failed deletion never permits offline login.
   localStorage.removeItem(OWNER); sessionStorage.removeItem("musike:user");

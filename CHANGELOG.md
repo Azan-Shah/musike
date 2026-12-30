@@ -162,3 +162,6 @@ See `TEST-RESULTS.md` and `ACCEPTANCE-CHECKLIST.md`. The source overlay includes
 - Implemented BUG-016 friend requests, groups, viewer/editor sharing, explicit copies, opt-in presence and versioned jam rooms above private device ownership.
 - Resolved BUG-017 in source: paged admin playback visibility, guarded audited permanent deletion and direct Malaysian phone editing without OTP, as explicitly approved; sessions/challenges are revoked and UUID ownership stays stable.
 - Kept earlier bug dispositions factual, historical Hermes reports intact and real provider/device/Docker acceptance separate from fixtures.
+
+## 30 December 2026 • Private Android build
+The owner authorized Android source alongside the web app. The bundled UI delegates playback to a Media3 service via an origin-restricted bridge. Existing server and production deployment files are unchanged. See HERMES_PCM0267.md for isolated assembly, private signing, owner-only acceptance checks, deferred Cast and device limitations. Earlier native retirement notes describe the pre-Android baseline.

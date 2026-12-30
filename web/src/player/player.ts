@@ -1,3 +1,4 @@
+import { android, send } from "../native/bridge";
 import { PlaybackRecovery, PlaybackSource } from "./playbackLifecycle";
 import { mediaMetadata, mediaPlaybackState, registerMediaActions } from "../lib/mediaSession";
 import { markUnreadable, cacheRecentAudio, offlineAudioBlob, retainPreloadedAudio, touchDownloadedAudio } from "../lib/offlineDownloads";
@@ -173,6 +174,63 @@ export const usePlayer = create<PlayerState>((set, get) => {
     get().preferVideo && track.kind === "song" && clipFor.get(track.id) === null ? ("noClip" as const) : null;
   const activeMedia = (): HTMLMediaElement | null => (source.loaded ? mediaFor(source.loaded.kind) : null);
 
+  let key = "";
+  let lastSerial = -1;
+  let ended = false;
+  const settings = (s: PlayerState) => ({
+    key, repeat: s.repeat, shuffle: s.shuffle, volume: s.muted ? 0 : s.volume, normalization: normalizationPreference(useSession.getState()),
+  });
+  function nativeQueue(op: "load" | "queue", index: number, position: number, play: boolean) {
+    const s = get();
+    if (!s.queue[index] || !playbackCanOutput()) return;
+    if (op === "load") { key = crypto.randomUUID(); ended = false; }
+    const list = s.queue.map(t => ({
+      id: t.id, title: t.title, artist: t.artist, album: t.album ?? "", art: t.art || t.thumb,
+      clip: kindFor(t) === "video" ? mediaIdFor(t, "video") : "", hd: s.quality === "hd",
+    }));
+    send(op, { ...settings(s), owner: sessionStorage.getItem("musike:user"), list, index, ms: Math.round(position * 1000), play });
+  }
+  if (android) {
+    window.addEventListener("musike-native", event => {
+      const d = (event as CustomEvent).detail;
+      if (d.action === "shuffle") return get().toggleShuffle();
+      if (d.action === "repeat") return get().cycleRepeat();
+      if (d.skipped) toast("Skipped " + d.skipped + " unavailable track(s)", "error");
+      if (!d.key || sessionLost || d.owner !== sessionStorage.getItem("musike:user") || !playbackCanOutput()) return;
+      const s = get();
+      if (key && key !== d.key || s.queue[d.index]?.id !== d.id) return;
+      key = d.key;
+      const kind = d.video ? "video" : "audio";
+      if (d.serial !== lastSerial) {
+        lastSerial = d.serial; source.advance(); ended = false;
+        source.loaded = { id: d.id, kind, quality: s.quality };
+      }
+      resumeWanted = d.want && !d.ended;
+      set({ index: d.index, position: d.ms / 1000, duration: d.length / 1000 || s.queue[d.index].duration,
+        buffered: d.buffer / 1000, mediaKind: kind, statusText: d.error ? { error: d.error } : null,
+        status: d.ended ? "paused" : d.playing ? "playing" : d.want ? "loading" : "paused" });
+      if (d.playing) onStarted();
+      if (d.ended && !ended) { ended = true; if (s.autoRadio && d.want && !useSession.getState().offline) void continueWithRadio(); }
+    });
+    queueMicrotask(() => {
+      send("attach");
+      usePlayer.subscribe((s, prev) => {
+        if (!key || !source.loaded || !playbackCanOutput()) return;
+        if (s.queue !== prev.queue && s.queue[s.index]?.id === source.loaded.id && s.status !== "idle")
+          nativeQueue("queue", s.index, s.position, resumeWanted);
+        if (s.volume !== prev.volume || s.muted !== prev.muted || s.repeat !== prev.repeat) send("settings",settings(s));
+      });
+      useSession.subscribe(() => { if (key) send("settings",settings(get())); });
+    });
+    let last = "";
+    window.addEventListener("musike-attach", () => { last = ""; send("attach"); });
+    setInterval(() => {
+      const r = videoEl.getBoundingClientRect();
+      const box = { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+      if (JSON.stringify(box) !== last) { last = JSON.stringify(box); send("rect",box); }
+    }, 150);
+  }
+
   function play(media: HTMLMediaElement, fallback?: () => void) {
     const mine = source.generation;
     const wasHidden = document.visibilityState === "hidden";
@@ -231,6 +289,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
     }
 
     const kind = opts.body ? "audio" : kindFor(track);
+    if (android) {
+      source.advance();
+      source.loaded = { id: track.id, kind, quality: s.quality };
+      set({ index, mediaKind: kind, position: opts.startAt ?? 0, duration: track.duration, buffered: 0,
+        status: resumeWanted ? "loading" : "paused", statusText: null, videoNote: noteFor(track) });
+      nativeQueue("load", index, opts.startAt ?? 0, resumeWanted);
+      return;
+    }
     const media = mediaFor(kind);
     const other = mediaFor(kind === "video" ? "audio" : "video");
     normalization.cancel(other);
@@ -409,7 +475,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
       .finally(() => { if (warming === signature) warming = ""; }); }
     else for (const track of upcoming.slice(0, 3)) void api.prepare(track.id).catch(() => {});
     void primeRadio();
-    if (s.preferVideo && upcoming[0]) void lookupClip(upcoming[0]).then((id) => api.prepare(id ?? upcoming[0]!.id).catch(() => {}));
+    if (s.preferVideo && upcoming[0]) {
+      const pending = needsClipLookup(upcoming[0], true);
+      void lookupClip(upcoming[0]).then((id) => {
+        if (android && pending && id && key && get().queue === s.queue && get().index === s.index && get().preferVideo)
+          nativeQueue("queue",s.index,get().position,resumeWanted);
+        return api.prepare(id ?? upcoming[0]!.id).catch(() => {});
+      });
+    }
   }
 
   function onStarted() {
@@ -727,6 +800,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     toggle: () => {
+      if (android && key && source.loaded) {
+        if (get().status === "error") return load(get().index, { startAt: get().position });
+        send("toggle", { key }); return;
+      }
       const s = get();
       if (recovery.retrying || s.status === "loading" && resumeWanted) {
         completePreload.clear();
@@ -771,6 +848,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     seek: (seconds) => {
       const t = Math.max(0, Math.min(seconds, get().duration || seconds));
       set({ position: t });
+      if (android) { send("seek", { key, ms: Math.round(t * 1000) }); return; }
       const media = activeMedia();
       const track = get().queue[get().index];
       if (!media || !track || source.loaded?.id !== track.id || media.readyState === 0) {
@@ -842,6 +920,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     setAutoRadio: (autoRadio) => set({ autoRadio }),
     wantsPlayback: () => resumeWanted,
     suspendOutput: () => {
+      if (android) { if (key || sessionLost) send("stop"); key = ""; lastSerial = -1; }
       completePreload.clear(); source.replaceBlob();
       recovery.cancelRetry(); resumeWanted = false; recovery.hiddenBlocked = false; recovery.unlockPending = false; source.advance(); source.loaded = null; source.pendingSeek = 0;
       radioJob?.controller.abort(); manualRadio?.abort();
@@ -880,6 +959,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
     warmUpcoming: () => { warmRetries = 0; if (warmTimer) { clearTimeout(warmTimer); warmTimer = null; } warmQueue(); },
     stopSession: () => {
+      if (android) { if (key || sessionLost) send("stop"); key = ""; lastSerial = -1; }
       heard.length = 0;
       recovery.cancelRetry();
       completePreload.clear(); source.replaceBlob();
@@ -889,7 +969,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         media.pause(); media.removeAttribute("src"); media.load();
       }
       set({ queue: [], queueContext: crypto.randomUUID(), original: null, index: 0, status: "idle", statusText: null, position: 0, duration: 0, buffered: 0 });
-      if ("mediaSession" in navigator) { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = "none"; }
+      if (!android && "mediaSession" in navigator) { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = "none"; }
     },
   };
 });
@@ -941,6 +1021,7 @@ addEventListener("musike:unauthorized", () => {
 });
 addEventListener("pagehide", persist);
 function restorePlayback() {
+  if (android) { send("attach"); return; }
   recordPlayback("page.resume"); void flushPlaybackEvents();
   const state = usePlayer.getState(); state.warmUpcoming();
   if (resumeWanted && document.visibilityState !== "hidden") { recovery.unlockPending = true;
@@ -970,25 +1051,26 @@ setInterval(() => {
   const state = usePlayer.getState();
   const media = source.loaded ? mediaFor(source.loaded.kind) : null;
   if (media?.ended && resumeWanted && playbackCanOutput()) media.dispatchEvent(new Event("timeupdate"));
-  if (state.status === "loading" && state.statusText !== "fetchingRadio" && state.statusText !== "findingClip" && source.loaded && Date.now() - source.loadingAt > 8000) onLoadingDeadline();
+  if (!android && state.status === "loading" && state.statusText !== "fetchingRadio" && state.statusText !== "findingClip" && source.loaded && Date.now() - source.loadingAt > 8000) onLoadingDeadline();
   void flushPlaybackEvents();
 }, 5000);
 
 // Media Session: lock-screen, headset and notification controls.
 
 function setMetadata(track: Track) {
-  if (!("mediaSession" in navigator)) return;
+  if (android || !("mediaSession" in navigator)) return;
   try { navigator.mediaSession.metadata = new MediaMetadata(mediaMetadata(track)); } catch { /* Browser may reject remote artwork. Audio remains usable. */ }
 }
 
 function syncPlaybackState() {
-  if (!("mediaSession" in navigator)) return;
+  if (android || !("mediaSession" in navigator)) return;
   const s = usePlayer.getState();
   navigator.mediaSession.playbackState = mediaPlaybackState(s.status, resumeWanted, !!s.queue[s.index]);
   syncPositionState();
 }
 
 function syncPositionState() {
+  if (android) return;
   const { duration, position } = usePlayer.getState();
   if (!("mediaSession" in navigator) || !navigator.mediaSession.setPositionState) return;
   if (!Number.isFinite(duration) || duration <= 0) return;
@@ -999,7 +1081,7 @@ function syncPositionState() {
   }
 }
 
-if ("mediaSession" in navigator) {
+if (!android && "mediaSession" in navigator) {
   registerMediaActions(navigator.mediaSession, () => usePlayer.getState());
   const restored = selectCurrent(usePlayer.getState());
   if (restored) setMetadata(restored);
