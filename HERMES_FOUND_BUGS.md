@@ -36,6 +36,7 @@ below includes reproduction steps and captured evidence.
 | BUG-035 | YouTube history start_failed leaves the cached client poisoned until restart | HERMES FIX — self-heal on start_failed; prod deploy + live sync acceptance pending | 2026-11-24 |
 | BUG-036 | APK (Android app) registers in the online devices list as "Chrome Android" instead of the phone's device name | OPEN — APK only; reported 2026-12-30 by Hermes | 2026-12-30 |
 | BUG-037 | Web has become a PWA app duplicate of the APK — slim the website: kill the PWA, remove downloads/offline from web | READY FOR CODEX — all owner decisions locked 2026-12-30 (R1–R6 approved incl. code-splitting); implement with BUG-036 in one take | 2026-12-30 |
+| BUG-038 | APK not adaptive on Android 16 (Samsung A16, One UI 8.5, 3-button nav): WebView ignores system-bar insets — content under status bar / nav bar | OPEN — APK only; reported 2026-12-30 by Hermes (owner screenshots A07 vs A16, same build 1.5.1-1) | 2026-12-30 |
 ---
 
 > Current dispositions are in the index and the dated follow-up below. Original reports retain their historical wording/status as evidence. “Resolved in source” does not certify a live provider, tunnel or physical-device acceptance test.
@@ -1450,3 +1451,42 @@ clarifications:
   take (the APK CSP hash lives in `Main.kt`). If it changes, update the hash in `Main.kt` in the same change.
 - Everything else (Q1 line, no hint, single release, Media Session + TV mode + web output device kept, server
   untouched) stands as recorded above.
+
+## BUG-038 — APK not adaptive on Android 16: system-bar insets ignored on the Samsung A16 (content under the status bar / nav bar)
+
+**Status:** OPEN — reported 2026-12-30 by Hermes from the owner's two-device screenshots. **APK only** (WebView wrapper, `Main.kt`); web/server not involved.
+**Severity:** Medium — UI sits under the system bars on Android 16 devices; playback unaffected.
+**Found:** same build `1.5.1-1` (build 1), same account and same data on two phones: the **Samsung A07** (renders correctly) and the **Samsung A16** running **One UI 8.5 / Android 16**, 3-button navigation.
+**Surface:** `android/app/src/main/java/live/machan/music/Main.kt` (inset handling: `root.setOnApplyWindowInsetsListener { … setPadding(b.left, b.top, b.right, b.bottom) }`), `AndroidManifest.xml` (`android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"`), `android/app/build.gradle` (`targetSdk 35`, `minSdk 31`).
+
+### Observed behaviour
+
+- On the A16 the app lays out edge-to-edge: the header row (logo, gear) and the bottom tab bar hug the screen edges; on the device the header sits under/behind the status bar and the tab bar under the navigation bar.
+- On the A07 with the same build the same screen respects both bars.
+- Measured from the two screenshots (both normalised to 360 CSS px width): the header logo's top edge is ≈ **83 CSS px** below the top of the A07 capture but ≈ **47 CSS px** on the A16 (≈ 37 px less — about one status-bar inset); the tab-bar active indicator is ≈ **163 CSS px** above the bottom on the A07 vs ≈ **119** on the A16 (≈ 44 px less — about one navigation-bar inset). Consistent with **no system-bar inset applied at the top or bottom on the A16**.
+- Screenshot caveat (so the images are not misread): Samsung's screenshot setting hides the status bar and the 3-button nav bar in captures, and the A16 capture was additionally cropped by the owner before sending — so the *absence of bars in the images* is not evidence; the geometry (element offsets from the screen edges) and the on-device observation are.
+
+### Likely cause (analysis, for Codex to confirm)
+
+- The APK is `targetSdk 35` + `compileSdk 35`. On Android 15 (API 35) the framework **enforces edge-to-edge** for targetSdk 35 apps — the decor stops padding the content, the app draws behind transparent system bars and must consume insets itself. Android 16 (API 36) removes the remaining opt-outs, so the Android-16 phone is the strict case.
+- The only inset handling in the app is the `setOnApplyWindowInsetsListener` on the root `FrameLayout` in `Main.kt`. There is no `WindowCompat.setDecorFitsSystemWindows(window, false)` / `ViewCompat.requestApplyInsets(...)` dance, and the activity declares `android:configChanges=…` so a configuration change (rotation, nav-mode change) never recreates the activity.
+- The CSS side (`safe-top` / `safe-bottom` classes → `env(safe-area-inset-*)`) is **0 inside a plain WebView**, so there is no CSS fallback when the native inset padding is missing.
+- Net effect: on the A16 the inset padding comes back 0 (or is never re-dispatched) and the WebView root fills the screen behind the bars.
+
+### Suggested fix direction
+
+- Apply insets on the Android 15+/16 edge-to-edge model: `WindowCompat.setDecorFitsSystemWindows(window, false)` + `ViewCompat.setOnApplyWindowInsetsListener(root) { v, wi -> … }` using `WindowInsetsCompat.Type.systemBars() or displayCutout() or ime()`, and `ViewCompat.requestApplyInsets(root)` after `setContentView`.
+- Re-apply on `onConfigurationChanged` (activity is not recreated — the manifest intercepts those config changes).
+- Log the resolved inset values into the existing `Journal` ring (e.g. `Journal.add("insets=t,b,l,r")`) so the next APK build can prove this from an exported playback log (the journal is exported from Offline Storage) instead of guesswork.
+- Keep the WebView's own inset behaviour unchanged otherwise; no CSS change required (safe-* classes can stay as-is).
+
+### Acceptance
+
+- On the A16 (Android 16, One UI 8.5, 3-button) **and** the A07: the header row is clear of the status bar, the tab bar is clear of the navigation bar; the layout holds in portrait and after rotation; with gesture and 3-button navigation.
+- The exported journal shows non-zero top/bottom inset values on both devices.
+
+### Also noticed while reviewing the screenshots — cosmetic only, not this bug
+
+- **B — mini-player covers the carousel captions.** The floating mini-player is drawn over the "Recently played" card captions when the page is scrolled to that point (both devices). Looks like the intended floating-player overlay (content scrolls under it); only worth tightening scroll padding-bottom if it bothers. Not a defect to fix with this bug.
+- **C — shortcut labels truncate.** The 2-column shortcut cards ellipsise the label ("Recently play…", "All Nightcord …", "LiveStream C…", "Sky Street Ch…") on both devices — single-line `truncate` on a ~half-width card. Cosmetic design choice, same on both, not an adaptation bug.
+- **D — the white "Samsung a07" pill in the 6th grid slot is the owner's own annotation** written on the screenshot to identify the device; it is not app UI. Its absence on the A16 image is not a bug.
