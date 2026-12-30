@@ -1,3 +1,13 @@
+# 30 December 2026 • Website and APK rollout
+
+This section supersedes all older PWA deployment, storage preservation and rollback directions below.
+
+1. Use a dedicated Musike origin. Inform users that the new website removes local browser downloads, all origin service workers and all Cache Storage entries. Server libraries and APK data remain. Save any needed library backup first. A library export contains metadata only.
+2. Install with pnpm 10.14.0 and the frozen lockfile. Run the README verification commands. Publish a clean replacement of web/dist from pnpm build. Remove obsolete deployed PWA assets from the release directory. Keep the server, data, instance secret, environment and proxy configuration. No migration is required.
+3. Verify clients receive the new HTML. A former Workbox worker can serve the old shell before the new code runs. Close old tabs and bypass the worker with a force reload or unregister that origin's old worker if needed. Reload after the first successful cleanup to release any old controller. A blocked database retries on the next startup.
+4. Build the Android update separately with tools/android-builder/build.sh 2 in a clean isolated copy, then sign privately with the existing identity per HERMES_PCM0267.md. Its web/dist contains the Android UI. Never deploy those assets to the website.
+5. Roll back using the previous website assets or a higher-numbered APK built from known-good sources with the same key. Rollback cannot recover deleted browser audio. A return to the old PWA can recreate storage and requires a new retirement marker on a later rollout.
+
 # Current delivery — 7 December 2026
 
 Extract `Musike_Remediation_Build_20261207.zip` into a fresh staging directory. It contains the source, matched `server/dist/server.mjs` and `web/dist/`, and a SHA-256 inventory. Use the matched server and web pair together. The checked toolchain was Node **22.23.5** and pnpm **10.14.0**. The release uses the existing SQLite schema, owner JSON and IndexedDB v2 records.

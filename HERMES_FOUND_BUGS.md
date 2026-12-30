@@ -1452,6 +1452,17 @@ clarifications:
 - Everything else (Q1 line, no hint, single release, Media Session + TV mode + web output device kept, server
   untouched) stands as recorded above.
 
+## 30 December 2026 — BUG-036 and BUG-037 resolution
+
+This entry supersedes the original index statuses and both BUG-037 amendments. Historical reports remain intact.
+
+| ID | Disposition | Verification still required |
+| --- | --- | --- |
+| BUG-036 | RESOLVED IN SOURCE. The APK requests the native device name, falling back to the model. Registration waits up to one second for the bridge, then uses the existing browser heuristic if needed. Only the display name changes. | Install signed build 2 on the A07 and verify labels and playback transfer in both directions. |
+| BUG-037 | RESOLVED IN SOURCE, including R1–R6. Website builds exclude the PWA, offline modules, download actions and health watcher. The website retires legacy browser storage once. Android retains downloads and offline playback. | Stage an installed PWA upgrade, Windows media controls, TV navigation and an offline APK restart. |
+
+The Chromium fixture used simulated API and bridge responses. Earlier physical-device, tunnel and provider checks remain separate.
+
 ## BUG-038 — APK not adaptive on Android 16: system-bar insets ignored on the Samsung A16 (content under the status bar / nav bar)
 
 **Status:** OPEN — reported 2026-12-30 by Hermes from the owner's two-device screenshots. **APK only** (WebView wrapper, `Main.kt`); web/server not involved.

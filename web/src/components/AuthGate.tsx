@@ -1,4 +1,5 @@
-import { cachedOfflineAccount, forgetOfflineAccount, rememberOfflineAccount } from "../lib/offlineDownloads";
+import { downloads as offlineJobs } from "../lib/offlineRuntime";
+import { legacyChannel } from "../lib/retireBrowserStorage";
 import { useEffect, useState, type ReactNode } from "react";
 import { useT } from "../i18n";
 import { accountRequest, useSession, type SessionInfo } from "../stores/session";
@@ -8,7 +9,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const t = useT(); const f = t.features;
   const info = useSession();
   const [ready, setReady] = useState(false);
-  useEffect(() => { if (info.user && !info.offline) void rememberOfflineAccount(info.user.id, info.user.name, info.preferences?.normalization); }, [info.user?.id, info.user?.name, info.preferences?.normalization, info.offline]);
+  useEffect(() => { if (info.user && !info.offline) void offlineJobs?.rememberOfflineAccount(info.user.id, info.user.name, info.preferences?.normalization); }, [info.user?.id, info.user?.name, info.preferences?.normalization, info.offline]);
   const [phone, setPhone] = useState(""); const [invite, setInvite] = useState(""); const [code, setCode] = useState("");
   const [remember, setRemember] = useState(false); const [challenge, setChallenge] = useState("");
   const [cooldown, setCooldown] = useState(0); const [busy, setBusy] = useState(false); const [error, setError] = useState("");
@@ -16,17 +17,17 @@ export function AuthGate({ children }: { children: ReactNode }) {
     let alive = true;
     const pendingLogout = localStorage.getItem("musike:logout-pending");
     const prepare = pendingLogout ? accountRequest("/api/auth/logout", {}).then(() => localStorage.removeItem("musike:logout-pending")) : Promise.resolve();
-    prepare.then(() => accountRequest<SessionInfo>("/api/auth/me")).then((data) => { if (alive) { if (data.enabled && data.user) sessionStorage.setItem("musike:user", data.user.id); else { sessionStorage.removeItem("musike:user"); forgetOfflineAccount(); } useSession.setState({ ...data, offline: false }); if (data.user) void rememberOfflineAccount(data.user.id, data.user.name, data.preferences?.normalization); setReady(true); } },
+    prepare.then(() => accountRequest<SessionInfo>("/api/auth/me")).then((data) => { if (alive) { if (data.enabled && data.user) sessionStorage.setItem("musike:user", data.user.id); else { sessionStorage.removeItem("musike:user"); offlineJobs?.forgetOfflineAccount(); } useSession.setState({ ...data, offline: false }); if (data.user) void offlineJobs?.rememberOfflineAccount(data.user.id, data.user.name, data.preferences?.normalization); setReady(true); } },
       async (error) => { if (!alive) return;
-        const cached = error.network && !pendingLogout ? await cachedOfflineAccount() : null;
+        const cached = error.network && !pendingLogout ? await offlineJobs?.cachedOfflineAccount() : null;
         if (!alive) return;
         if (cached) { sessionStorage.setItem("musike:user", cached.id); useSession.setState({ enabled: true, user: cached, google: false, offline: true, preferences: { normalization: cached.normalization } }); }
         else { setError(f.connectionFailed); useSession.setState({ enabled: true, user: null, offline: false }); }
         setReady(true);
       });
-    const expired = () => { forgetOfflineAccount(); useSession.setState({ user: null, enabled: true, offline: false }); };
+    const expired = () => { offlineJobs?.forgetOfflineAccount(); useSession.setState({ user: null, enabled: true, offline: false }); };
     window.addEventListener("musike:unauthorized", expired);
-    const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("musike-offline") : null;
+    const channel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(legacyChannel) : null;
     if (channel) channel.onmessage = e => { if (e.data === `logout:${useSession.getState().user?.id}`) window.dispatchEvent(new Event("musike:unauthorized")); };
     return () => { alive = false; channel?.close(); window.removeEventListener("musike:unauthorized", expired); };
   }, []);
@@ -35,7 +36,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     if (!info.enabled || !info.user || info.offline) return;
     const clientId = sessionStorage.getItem("musike:client") ?? crypto.randomUUID(); sessionStorage.setItem("musike:client", clientId);
     const ping = () => accountRequest<{ user: SessionInfo["user"]; preferences?: SessionInfo["preferences"] }>("/api/presence", { clientId }).then((r) => { if (r.user && useSession.getState().user?.id === r.user.id && !useSession.getState().offline) { const preferences = (r.preferences?.revision ?? 0) >= (useSession.getState().preferences?.revision ?? 0) ? r.preferences : useSession.getState().preferences;
-      useSession.setState({ user: r.user, preferences }); void rememberOfflineAccount(r.user.id, r.user.name, preferences?.normalization); } }).catch(() => {});
+      useSession.setState({ user: r.user, preferences }); void offlineJobs?.rememberOfflineAccount(r.user.id, r.user.name, preferences?.normalization); } }).catch(() => {});
     void ping(); const timer = setInterval(ping, 15_000); return () => clearInterval(timer);
   }, [info.enabled, info.user?.id, info.offline]);
   if (!ready) return <p className="p-6 text-fg-2">{t.common.loading}</p>;

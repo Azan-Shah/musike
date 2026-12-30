@@ -1,5 +1,14 @@
 # Musike Architecture
 
+## 30 December 2026 • Website and private Android client
+
+This section supersedes earlier PWA, asset and offline routing descriptions. Server endpoints, SQLite, IndexedDB v2 and ownership protocols are unchanged.
+
+- `web/vite.config.ts` defines WEB_ONLY and ANDROID_BUILD by mode. Default builds serve a streaming website with favicon and theme color. No manifest, worker, precache or installation icons ship. Browser Media Session, TV controls and output registration remain. No new DOM selectors or style tokens.
+- `web/src/main.tsx` starts `lib/retireBrowserStorage.ts` only on the website. The dedicated origin loses all worker registrations, Cache Storage entries and the old musike-offline database. The musike:web-purge-1 marker is written after success. Blocked deletion retries on another load. Legacy logout notifications and pending logout reconciliation remain.
+- `lib/offlineRuntime.ts` gates downloads before AuthGate. Direct build checks on dynamic imports in App, the library store, Library and Collection prevent website emission. Only the Android build with a bridge can mount /offline, read downloaded tracks, resume jobs, pin songs or run watchConnection. Website collection links ignore downloads=1. Browser playback retains in-memory preparation.
+- `tools/android-builder/build.sh` selects android mode in its isolated build tree. The existing origin-restricted main-frame MusikeAndroid listener accepts a device operation. Main.deviceLabel reads Settings.Global.DEVICE_NAME with Build.MODEL fallback. The existing musike-native event carries a device string. The bridge bounds the wait to one second and playbackSync.deviceName prefers the label only in the APK. The name field stays within 40 characters. The installation key, clientId, instanceId, locks and registration endpoint are unchanged.
+
 ## 22 December 2026 • Offline playback, downloads and shuffle
 
 This section supersedes older instructions for manual reconnect, gesture-only local reads, unprotected individual downloads and immediate collection shuffle. The deployment remains a single Fastify process and React PWA. Existing public health, authentication, playback and audio endpoints are reused. SQLite, library JSON, IDB version 2, service-worker caching, deployment configuration and dependencies are unchanged.

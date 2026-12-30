@@ -1,7 +1,7 @@
 import { android, send } from "../native/bridge";
 import { PlaybackRecovery, PlaybackSource } from "./playbackLifecycle";
 import { mediaMetadata, mediaPlaybackState, registerMediaActions } from "../lib/mediaSession";
-import { markUnreadable, cacheRecentAudio, offlineAudioBlob, retainPreloadedAudio, touchDownloadedAudio } from "../lib/offlineDownloads";
+import { downloads as offlineJobs } from "../lib/offlineRuntime";
 import { useSession } from "../stores/session";
 import { PlaybackWindow } from "../lib/playbackWindow";
 import { nextDownloaded } from "../lib/playbackFallback";
@@ -85,14 +85,15 @@ export interface PlayerState {
 }
 
 // Media elements live outside React so playback survives any re-render or route change.
-// The website and installed PWA share this browser audio element.
+const offlineAudioBlob = offlineJobs?.offlineAudioBlob ?? (async () => null);
 const audio = createAudio();
 const source = new PlaybackSource();
 const recovery = new PlaybackRecovery();
 let resumeWanted = false;
 const completePreload = new PlaybackWindow(fetch, 16 * 1024 * 1024, (id, blob) => {
+  if (!offlineJobs) return;
   const track = usePlayer.getState().queue.find(t => t.id === id);
-  if (track) void retainPreloadedAudio(track, blob);
+  if (track) void offlineJobs.retainPreloadedAudio(track, blob);
 }, offlineAudioBlob);
 const normalization = new AudioNormalization();
 let automaticTrack = false;
@@ -353,7 +354,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       start(streamSource(mediaIdFor(track, kind), kind, s.quality));
     };
     // A hydrated handoff above stays synchronous. All other account starts check local bytes.
-    if (kind === "audio" && sessionStorage.getItem("musike:user")) {
+    if (offlineJobs && kind === "audio" && sessionStorage.getItem("musike:user")) {
       normalization.cancel(media);
       media.pause();
       void offlineAudioBlob(track.id).then(body => {
@@ -362,7 +363,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
           const url = URL.createObjectURL(body);
           source.replaceBlob(url);
           start(url, body);
-          void touchDownloadedAudio(track.id);
+          void offlineJobs?.touchDownloadedAudio(track.id);
         } else network();
       });
     } else network();
@@ -495,8 +496,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (heard.length > 500) heard.shift();
     }
     recordPlayback("player.playing", { videoId: track.id });
-    if (!useSession.getState().offline) { useLibrary.getState().recordPlay(track); if (s.mediaKind === "audio") cacheRecentAudio(track); }
-    else void touchDownloadedAudio(track.id);
+    if (!useSession.getState().offline) { useLibrary.getState().recordPlay(track); if (s.mediaKind === "audio") offlineJobs?.cacheRecentAudio(track); }
+    else void offlineJobs?.touchDownloadedAudio(track.id);
     warmQueue();
   }
 
@@ -569,7 +570,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   function onError(media: HTMLMediaElement, stalled = false) {
     const localFailure = !stalled && (media.currentSrc || media.src).startsWith("blob:");
     if (localFailure && get().queue[get().index]) {
-      markUnreadable(get().queue[get().index]);
+      offlineJobs?.markUnreadable(get().queue[get().index]);
       if (!useSession.getState().offline && resumeWanted) {
         load(get().index, { startAt: media.currentTime || get().position, disablePreload: true, automatic: automaticTrack });
         return;
@@ -610,7 +611,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         if (mine === source.generation && !sessionLost && resumeWanted) load(index, { startAt: at, disablePreload: true, automatic: automaticTrack });
       })) {
         recordPlayback("player.retry", { reason: kind, position: at });
-      } else if (resumeWanted && automaticTrack && !playbackInJam() && recoverableFailure(kind) && !code) void downloadedFallback(mine);
+      } else if (offlineJobs && resumeWanted && automaticTrack && !playbackInJam() && recoverableFailure(kind) && !code) void downloadedFallback(mine);
       else report(stalled && !failure && !code ? getT().features.networkTimeout : message, code, kind);
     }).catch(() => { if (mine === source.generation) report(getT().features.networkFailure, undefined, "network"); });
   }

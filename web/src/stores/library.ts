@@ -1,5 +1,4 @@
-import { offlineOwner, snapshotOfflineLibrary } from "../lib/offlineDownloads";
-import { offlineEnabled, saveOfflineHistory } from "../lib/offlineStore";
+import { downloads as offlineJobs, offlineCapable } from "../lib/offlineRuntime";
 import { getT } from "../i18n";
 import { api } from "../lib/api";
 import { createLibraryStore } from "./libraryState";
@@ -9,6 +8,7 @@ import { toast } from "./ui";
 
 export const useLibrary = createLibraryStore(api, getT, toast);
 
+const storage = !import.meta.env?.WEB_ONLY && offlineCapable ? await import("../lib/offlineStore") : null;
 let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
 let snapshotRequest: AbortController | undefined;
 
@@ -18,7 +18,7 @@ function cancelSnapshot() {
 }
 
 function onlineOwner() {
-  const owner = offlineOwner();
+  const owner = offlineJobs?.offlineOwner();
   const session = useSession.getState();
   return !session.offline && owner && owner === session.user?.id ? owner : null;
 }
@@ -32,12 +32,12 @@ export async function syncOfflineLibrary() {
   snapshotRequest = request;
   const current = () => !request.signal.aborted && onlineOwner() === owner;
   try {
-    if (!await offlineEnabled(owner) || !current()) return;
+    if (!storage || !await storage.offlineEnabled(owner) || !current()) return;
     const history = useLibrary.getState().confirmedHistory;
     const library = await api.library(request.signal);
     if (!current()) return;
     const latestHistory = useLibrary.getState().confirmedHistory;
-    await snapshotOfflineLibrary(latestHistory === history ? library : { ...library, history: latestHistory });
+    await offlineJobs?.snapshotOfflineLibrary(latestHistory === history ? library : { ...library, history: latestHistory });
   } catch {
     if (current()) useOffline.setState({ error: getT().offline.metadataUnavailable });
   } finally {
@@ -51,14 +51,14 @@ useSession.subscribe((state, previous) => {
   useLibrary.getState().reset();
 });
 
-useLibrary.subscribe((state, previous) => {
+if (storage) useLibrary.subscribe((state, previous) => {
   const owner = onlineOwner();
   if (!owner || state.status !== "ready" || typeof indexedDB === "undefined") return;
   if (state.snapshotRevision !== previous.snapshotRevision || previous.status !== "ready") {
     cancelSnapshot();
     snapshotTimer = setTimeout(() => { if (onlineOwner() === owner) void syncOfflineLibrary(); }, 1000);
   } else if (state.confirmedHistory !== previous.confirmedHistory) {
-    void saveOfflineHistory(owner, state.confirmedHistory).catch(() => {
+    void storage.saveOfflineHistory(owner, state.confirmedHistory).catch(() => {
       if (onlineOwner() === owner) useOffline.setState({ error: getT().offline.metadataUnavailable });
     });
   }

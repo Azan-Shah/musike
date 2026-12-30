@@ -1,7 +1,7 @@
-import { android } from "../native/bridge";
+import { android, deviceLabel, labelReady } from "../native/bridge";
 import { recordPlayback } from "./playbackDiagnostics";
 import { playbackCommand } from "./playbackCommands";
-import { rememberOutput } from "./offlineDownloads";
+import { downloads as offlineJobs } from "./offlineRuntime";
 import { create } from "zustand";
 import { accountRequest } from "../stores/session";
 import { getT } from "../i18n";
@@ -85,7 +85,7 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
     }
     if (!view && !next.active && !next.snapshot.queue.length && store.getState().shuffle) pendingShuffle = true;
     const wasAllowed = allowed; view = next; allowed = next.active === next.deviceId;
-    void rememberOutput(allowed && !next.transfer, next.active, next.deviceId, !!next.transfer);
+    void offlineJobs?.rememberOutput(allowed && !next.transfer, next.active, next.deviceId, !!next.transfer);
     if (lastEpoch !== next.epoch) { seq = 0; lastEpoch = next.epoch; lastCommand = ""; }
     applying = true;
     if (!wasAllowed && allowed && claimStarted) { recordPlayback("sync.transfer_granted", { ms: Date.now() - claimStarted }); claimStarted = 0; }
@@ -214,6 +214,8 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
     if (stopped) return;
     reconnect = null;
     try {
+      if (android) await labelReady;
+      if (stopped) return;
       const registered = await accountRequest<View>("/api/playback/devices", { clientId, name: deviceName(), instanceId, restore });
       if (stopped) return;
       const handoff = offlineResume;
@@ -299,6 +301,7 @@ function startCoordinator(store: Store, snapshot: () => SharedPlayback, instance
 
 /** Browser data is best effort; no invented phone model or operator-editable alias. */
 export function deviceName() {
+  if (android && deviceLabel) return deviceLabel;
   const ua = navigator.userAgent;
   const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
   const os = /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Windows/.test(ua) ? "Windows" : /Macintosh/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "Web";

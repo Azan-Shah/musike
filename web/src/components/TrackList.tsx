@@ -1,5 +1,5 @@
 import { useSession } from "../stores/session";
-import { downloadOfflineTrack } from "../lib/offlineDownloads";
+import { downloads as offlineJobs } from "../lib/offlineRuntime";
 import { useOffline } from "../stores/offline";
 import { toast } from "../stores/ui";
 import { ClockIcon, DotsThreeIcon, HeartIcon, VideoCameraIcon } from "@phosphor-icons/react";
@@ -131,7 +131,8 @@ interface ListProps {
   downloads?: boolean;
 }
 
-export const TrackList = memo(function TrackList({ tracks, context, onSelect, playlistId, listKey, showAlbum: albumWanted = true, header = true, downloads = false }: ListProps) {
+export const TrackList = memo(function TrackList({ tracks, context, onSelect, playlistId, listKey, showAlbum: albumWanted = true, header = true, downloads: requestedDownloads = false }: ListProps) {
+  const downloads = !!offlineJobs && requestedDownloads;
   const offline = useSession(s => !!s.offline);
   const entries = useOffline(s => s.summary?.entries);
   const pins = useOffline(s => s.summary?.pins);
@@ -152,7 +153,7 @@ export const TrackList = memo(function TrackList({ tracks, context, onSelect, pl
     const track = tracks[position]; if (!track) return;
     if ((offline || downloads) && !available.has(track.id)) {
       if (offline) toast(getT().offline.notDownloaded, "error");
-      else void downloadOfflineTrack(track).then(() => toast(getT().offline.downloadQueued)).catch(error => toast(error.message, "error"));
+      else void offlineJobs?.downloadOfflineTrack(track).then(() => toast(getT().offline.downloadQueued)).catch(error => toast(error.message, "error"));
       return;
     }
     if (onSelect) { onSelect(track); return; }

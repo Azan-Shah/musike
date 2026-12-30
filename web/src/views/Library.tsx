@@ -1,12 +1,13 @@
 import { useOffline } from "../stores/offline";
-import { OfflineStorage } from "../components/OfflineStorage";
+import { offlineCapable } from "../lib/offlineRuntime";
+
 import { PlaylistImportDialog } from "../components/PlaylistImportDialog";
 import { IncomingShares } from "../components/IncomingShares";
 import { ListPager } from "../components/ListPager";
 import { useListPage } from "../hooks/useListPage";
 import { useSession } from "../stores/session";
 import { PlusIcon } from "@phosphor-icons/react";
-import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, memo, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { Cover, type CoverKind } from "../components/Cover";
 import { NamePlaylistDialog } from "../components/Dialogs";
@@ -40,6 +41,8 @@ const Entry = memo(function Entry({ to, name, kind, tracks, sub }: { to: string;
   );
 });
 const EMPTY_TRACKS: Track[] = [];
+
+const OfflineStorage = !import.meta.env?.WEB_ONLY && offlineCapable ? lazy(async () => ({ default: (await import("../components/OfflineStorage")).OfflineStorage })) : null;
 
 export default function Library({ downloads = false }: { downloads?: boolean }) {
   const offline = useSession(s => !!s.offline);
@@ -106,7 +109,7 @@ export default function Library({ downloads = false }: { downloads?: boolean }) 
         }
       />
 
-      {user && <section className="px-4 pt-3 md:px-6">{!local && <Link className="button-secondary" to={paths.offline}>{t.offline.open}</Link>}<OfflineStorage /></section>}
+      {OfflineStorage && user && <section className="px-4 pt-3 md:px-6">{!local && <Link className="button-secondary" to={paths.offline}>{t.offline.open}</Link>}<Suspense fallback={null}><OfflineStorage /></Suspense></section>}
       {status === "error" && <button type="button" className="button-secondary mx-4 mt-3" onClick={() => void load()}>{t.common.retry}</button>}
       {downloads && !offline && user && !downloadLibrary && status === "ready" &&
         (downloadError

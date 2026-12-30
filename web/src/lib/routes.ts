@@ -1,6 +1,8 @@
+import { offlineCapable } from "./offlineRuntime";
+
 /** Every page's address, in one place. */
 export const paths = {
-  offline: "/offline",
+  offline: offlineCapable ? "/offline" : "/",
   social: "/social",
   home: "/",
   search: "/search",

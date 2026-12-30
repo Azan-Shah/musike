@@ -1,6 +1,6 @@
 import type { Track } from "../lib/types";
 import { Modal } from "./Modal";
-import { deleteLocalAudio, downloadOfflineTrack, releaseDownload } from "../lib/offlineDownloads";
+import { downloads as offlineJobs } from "../lib/offlineRuntime";
 import { toast } from "../stores/ui";
 import {
   ArrowSquareOutIcon,
@@ -50,7 +50,7 @@ export function TrackMenu() {
   const close = useUi((s) => s.closeMenu);
   const openAddToPlaylist = useUi((s) => s.openAddToPlaylist);
   const isFavorite = useLibrary((s) => (menu ? s.favoriteIds.has(menu.track.id) : false));
-  const canDownload = useSession(s => !!s.user && !s.offline);
+  const canDownload = useSession(s => !!offlineJobs && !!s.user && !s.offline);
   const manual = useOffline(s => menu && s.summary?.entries.some(e => e.id === menu.track.id && e.manual));
   const songStatus = useOffline(s => menu ? s.songs.find(item => item.id === menu.track.id)?.status : undefined);
   const downloadPending = songStatus === "queued" || songStatus === "downloading";
@@ -112,11 +112,11 @@ export function TrackMenu() {
         {t.trackMenu.addToPlaylist}
       </Item>
       {canDownload && manual && <Item icon={<DownloadSimpleIcon size={18} />} onClick={run(() => {
-        void releaseDownload(menu.track.id).catch(() => toast(t.offline.storageUnavailable, "error"));
+        void offlineJobs?.releaseDownload(menu.track.id).catch(() => toast(t.offline.storageUnavailable, "error"));
       })}>{t.offline.release}</Item>}
       {canDownload && !manual && (
         <Item icon={<DownloadSimpleIcon size={18} />} disabled={downloadPending} onClick={run(() => {
-          void downloadOfflineTrack(menu.track).then(() => toast(t.offline.downloadQueued)).catch(error => toast(error.message, "error"));
+          void offlineJobs?.downloadOfflineTrack(menu.track).then(() => toast(t.offline.downloadQueued)).catch(error => toast(error.message, "error"));
         })}>
           {songStatus === "queued" || songStatus === "downloading" ? t.offline[songStatus]
             : songStatus === "failed" ? t.offline.retrySong : t.offline.downloadSong}
@@ -192,7 +192,7 @@ export function TrackMenu() {
     </AnimatePresence>
       <Modal open={!!deleteTarget} onClose={() => { if (!deleting) setDeleteTarget(null); }} title={t.offline.deleteTrack}>
         <p className="text-sm text-fg-2">{deleteTarget?.title}</p>
-        <p className="mt-2 text-sm text-fg-2">{t.offline.deleteConfirm}</p>
+        <p className="mt-2 text-sm text-fg-2">{offlineJobs ? t.offline.deleteConfirm : t.offline.deleteOnlineConfirm}</p>
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" className="button-secondary" disabled={deleting} onClick={() => setDeleteTarget(null)}>{t.common.cancel}</button>
           <button type="button" className="h-11 rounded-full bg-danger px-6 text-sm font-semibold text-white" disabled={deleting} onClick={() => {
@@ -200,7 +200,7 @@ export function TrackMenu() {
             const id = deleteTarget.id; setDeleting(true);
             void useLibrary.getState().deleteTrack(id).then(async () => {
               dispatchEvent(new CustomEvent("musike:track-deleted", { detail: id }));
-              await deleteLocalAudio(id); setDeleteTarget(null);
+              await offlineJobs?.deleteLocalAudio(id); setDeleteTarget(null);
             }).catch(e => toast(e.message, "error")).finally(() => setDeleting(false));
           }}>{t.collection.delete}</button>
         </div>

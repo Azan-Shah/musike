@@ -4,16 +4,14 @@ import "@fontsource-variable/geist-mono";
 import { lazy, Suspense, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
-import { registerSW } from "virtual:pwa-register";
+import { retireBrowserStorage } from "./lib/retireBrowserStorage";
 import { AuthGate } from "./components/AuthGate";
 const App = lazy(() => import("./App"));
 import "./styles.css";
 import "./tv/tv.css";
 import { installTvMode } from "./tv/tvMode";
 
-if (!android) registerSW({ immediate: true });
-// Target only the obsolete opaque artwork cache; preserve downloads, preferences and accounts.
-if ("caches" in window) void caches.delete("artwork").catch(() => {});
+if (import.meta.env.WEB_ONLY) void retireBrowserStorage(android);
 
 // Browser TV mode: spatial D-pad navigation and TV styling (no-op elsewhere).
 installTvMode();

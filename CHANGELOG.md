@@ -1,3 +1,9 @@
+# 30 December 2026 — Device labels and website retirement of PWA features
+
+- BUG-036 resolved in source. Android reports its configured name or model over the existing bridge without changing playback identity.
+- BUG-037 resolved in source. Separate website and Android asset builds retain browser playback and move offline routes, downloads and health monitoring to the APK. First website load retires legacy origin caches, workers and browser audio. No server, database or CSS change.
+- Rewrote README and updated the platform checks, release guidance and append-only Hermes dispositions. Earlier BUG-001–035 follow-ups stand, including unresolved external acceptance checks. No live deployment or APK signing performed.
+
 # 22 December 2026 — Offline playback and shuffle
 
 - Addressed BUG-007/022/023/028/032 playback and download paths. Kept Hermes synchronization guards, existing wrapper, authenticated ownership and all historical reports intact.

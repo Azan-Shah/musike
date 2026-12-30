@@ -18,17 +18,17 @@ uname -m
 free -h
 df -h "$HOME"
 docker version
-sha256sum -c Musike_Android_Source.zip.sha256
-unzip -tq Musike_Android_Source.zip
+sha256sum -c Musike_Build2_Source.zip.sha256
+unzip -tq Musike_Build2_Source.zip
 export MUSIKE_BUILD_HOME="$HOME/musike-apk"
 mkdir -p "$MUSIKE_BUILD_HOME"
 work=$(mktemp -d "$MUSIKE_BUILD_HOME/work-XXXXXXXX")
-unzip -q Musike_Android_Source.zip -d "$work"
+unzip -q Musike_Build2_Source.zip -d "$work"
 cd "$work/musike-main"
 sha256sum -c ANDROID_SOURCE.sha256 > "$work/verified.txt"
 ```
 
-Locate the actual source used for the running image from existing deployment records. Set DEPLOYED_SOURCE to that source root, not this extraction. Compare files only. The included baseline hashes represent the uploaded fork before Android changes.
+Locate the actual source used for the running image from existing deployment records. Set DEPLOYED_SOURCE to that source root, not this extraction. Compare files only. The comparison script uses the historical pre-Android baseline. The current archive inventory is ANDROID_SOURCE.sha256.
 
 ```bash
 python3 tools/android-builder/compare.py "${DEPLOYED_SOURCE:?Set the verified deployed source directory}" | tee "$work/comparison.txt"
@@ -39,7 +39,7 @@ If only compiled bundles exist, record that source comparison is unavailable. Do
 ## 2. Build without a key
 
 ```bash
-N=1
+N=2
 bash tools/android-builder/build.sh "$N" 2>&1 | tee "$work/build.log"
 ```
 
@@ -68,12 +68,12 @@ The signing container runs with networking disabled, reads the keystore via a re
 
 ## 5. Owner phone check
 
-Install the signed APK on the Samsung A07. Use the owner's account. Stop PWA playback first so the app has the active output. Normal history and device-sync updates are expected.
+Install the signed APK on the Samsung A07. Use the owner's account. Stop browser playback first so the app has the active output. Normal history and device-sync updates are expected.
 
 1. Start a queue longer than 30 minutes with several short tracks. Lock the screen for 30 minutes on Wi-Fi. Use Bluetooth and lock-screen pause, resume, next and previous. Check automatic transitions past minutes 5, 10 and 15.
 2. Repeat on mobile data with Wi-Fi off. Swipe the app out of Recents during playback. Reopen it and compare track and position. Disconnect earbuds and confirm pause with no automatic restart on reconnection.
 3. If playback fails, note time, network and last action. Export Android playback log from Offline Storage before closing the process. Hermes may review the exported file only. The rolling log contains up to 600 in-memory events. Inspect before sharing.
-4. After both checks pass and no critical problem remains, the owner can share privately. No extended endurance gate. For updates install the higher version over the existing app. For rollback, rebuild known-good sources using a higher number and the same key. Uninstalling deletes app data and local downloads. The PWA remains available.
+4. After both checks pass and no critical problem remains, the owner can share privately. No extended endurance gate. For updates install the higher version over the existing app. For rollback, rebuild known-good sources using a higher number and the same key. Uninstalling deletes app data and local downloads. The streaming website remains available.
 
 ## Boundaries of this build
 
@@ -81,4 +81,4 @@ The APK uses a bundled React UI, same-origin requests and Media3 playback. The w
 
 Google Cast is deferred. No private relay or unauthenticated stream endpoint is included. Native playback uses volume adjustments with loudness headers when available and a fallback otherwise. It does not duplicate the browser audio worklet. Gapless transitions depend on encoding and buffering. The video overlay, PiP, external login/import flows, account transfer and offline recovery need device validation. A 403 alone cannot confirm the location rule. The app reports an access issue without asserting a specific cause.
 
-Offline audio uses IndexedDB plus app-private playback copies, so storage use may approach twice the media size. The adjustable free-space reserve starts at 5 GiB and browser quotas still apply. Manually saved songs can be accessed by the next signed-in account on that phone. Explicit logout removes recents. Download again in the APK. Existing PWA storage is separate.
+Offline audio uses IndexedDB plus app-private playback copies, so storage use may approach twice the media size. The adjustable free-space reserve starts at 5 GiB and browser quotas still apply. Manually saved songs can be accessed by the next signed-in account on that phone. Explicit logout removes recents. Download again in the APK. The website retires the old PWA storage separately.

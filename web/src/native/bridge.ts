@@ -2,6 +2,13 @@ declare global {
   interface Window { MusikeAndroid?: { postMessage(data: string): void } }
 }
 export const android = typeof window !== "undefined" && !!window.MusikeAndroid;
+export let deviceLabel = "";
+let resolveLabel: (() => void) | undefined;
+export const labelReady = android ? new Promise<void>(resolve => {
+  resolveLabel = resolve;
+  setTimeout(resolve, 1000); // Older wrappers may not implement the device operation.
+}) : Promise.resolve();
+
 export function send(op: string, body: object = {}) {
   if (android) window.MusikeAndroid!.postMessage(JSON.stringify({ ...body, op }));
 }
@@ -10,9 +17,14 @@ export let freeSpace = 0;
 if (android) {
   window.addEventListener("musike-native", event => {
     const data = (event as CustomEvent).detail;
+    if (typeof data.device === "string") {
+      deviceLabel = data.device.trim().slice(0, 40);
+      resolveLabel?.();
+    }
     if (data.free) freeSpace = data.free;
     if (data.expired) window.dispatchEvent(new Event("musike:unauthorized"));
   });
+  send("device");
   send("space");
 }
 let transfers = Promise.resolve();

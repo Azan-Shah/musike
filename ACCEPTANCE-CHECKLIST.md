@@ -1,3 +1,13 @@
+# 30 December 2026 • Website and Android split
+
+Earlier PWA checks below are historical. Retain outstanding live provider and hardware checks.
+
+- [x] Node 24.24.0 and pnpm 10.14.0. Frozen install, 219 repository tests, both type checks, website, Android UI and server bundles, four platform tests and two Android fixtures passed. Existing static response listener warning observed.
+- [x] Headless Chromium with mocked accounts, API and delayed native reply. Website Library hid Downloads, deleted seeded IndexedDB and Cache Storage and issued no health request over 11.5 seconds. Android UI kept storage, showed Downloads and registered SM-A075F. The same reduced browser UA registered Chrome Android. Both HTML builds matched the Kotlin CSP hash.
+- [ ] Upgrade an installed PWA on staging. Check registration removal, empty Cache Storage, absent legacy DB, marker on success, repeat navigation and disabled storage. Check the old /offline link, downloads=1, track menus, Favorites and network failure. Verify no storage persistence request or offline mode.
+- [ ] Test desktop Chrome media keys, TV focus and ordinary browser playback. Verify signed-in imports, personal library changes, sharing and Jam control.
+- [ ] Update the A07 with build 2 and the original signing key. Verify the same device row, actual name or model, transfers both ways, download and pin recovery, locked playback, airplane-mode restart, reconnect and logout. Check that the APK has no website purge marker.
+
 # Musike remediation acceptance — 7 December 2026
 
 - [x] Node 22.23.5 and pnpm 10.14.0. **208 tests passed**, both package type checks passed, and the server and Vite/Workbox PWA bundles were built.

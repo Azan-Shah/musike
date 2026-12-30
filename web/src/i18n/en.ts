@@ -9,6 +9,7 @@ export const en = {
   offline: {
     resolving: "Resolving",
     deleteTrack: "Delete from library",
+    deleteOnlineConfirm: "Remove this song from all your personal playlists, Favourites and history? If playing here, it will stop.",
     deleteConfirm: "Remove this song from all your personal playlists, Favourites and history? Its download on this device will also be deleted. If playing here, it will stop.",
     cached: "Cached", keep: "Saved on this device", release: "Allow automatic removal",
     failedRetry: "Retry failed songs", resumeAll: "Resume downloads",

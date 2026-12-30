@@ -17,7 +17,8 @@ docker run --rm --user "$(id -u):$(id -g)" -e NUMBER="$number" \
   pnpm typecheck
   pnpm test
   bash tools/android-builder/check.sh
-  pnpm build
+  pnpm --filter @musike/web exec vite build --mode android
+  grep -ql "musike-offline" web/dist/assets/*.js
   test -s web/dist/index.html
   gradle --no-daemon -p android :app:assembleRelease -PbuildNumber="$NUMBER"
   apk=android/app/build/outputs/apk/release/app-release-unsigned.apk

@@ -1,8 +1,5 @@
-import { resumeDownloads } from "./lib/offlineDownloads";
-import { watchConnection } from "./lib/connectivity";
+import { downloads as offlineJobs, offlineCapable } from "./lib/offlineRuntime";
 import { startAccountPreferences } from "./lib/accountPreferences";
-import OfflineLibrary from "./views/OfflineLibrary";
-import { OfflineExperience } from "./views/OfflineLibrary";
 import { startJams } from "./lib/jams";
 import { lazy, Suspense, useEffect, useRef } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
@@ -30,6 +27,8 @@ import { startPlaybackSync } from "./lib/playbackSync";
 import { useLibrary } from "./stores/library";
 import { openSettings, useSystem } from "./stores/system";
 import { toast, useUi } from "./stores/ui";
+const OfflineLibrary = !import.meta.env?.WEB_ONLY && offlineCapable ? lazy(() => import("./views/OfflineLibrary")) : null;
+const OfflineExperience = !import.meta.env?.WEB_ONLY && offlineCapable ? lazy(async () => ({ default: (await import("./views/OfflineLibrary")).OfflineExperience })) : null;
 const Album = lazy(() => import("./views/Album"));
 const Artist = lazy(() => import("./views/Artist"));
 const BatchSearch = lazy(() => import("./views/BatchSearch"));
@@ -46,13 +45,21 @@ const SHEET_HASH = `#${NOW_PLAYING_HASH}`;
 export default function App() {
   useEffect(() => startAccountPreferences(), []);
   const offline = useSession(s => s.offline);
-  return offline ? <OfflineExperience /> : <OnlineApp />;
+  return offline && OfflineExperience ? <OfflineExperience /> : <OnlineApp />;
 }
 function OnlineApp() {
   const accountsEnabled = useSession(s => s.enabled);
   const owner = useSession(s => s.user?.id);
-  useEffect(() => owner && accountsEnabled ? watchConnection(owner) : undefined, [owner, accountsEnabled]);
-  useEffect(() => { if (owner) void resumeDownloads().catch(() => {}); }, [owner]);
+  useEffect(() => {
+    if (import.meta.env?.WEB_ONLY || !offlineCapable || !owner || !accountsEnabled) return;
+    let live = true;
+    let stop: (() => void) | undefined;
+    void import("./lib/connectivity").then(({ watchConnection }) => {
+      if (live) stop = watchConnection(owner);
+    });
+    return () => { live = false; stop?.(); };
+  }, [owner, accountsEnabled]);
+  useEffect(() => { if (owner) void offlineJobs?.resumeDownloads().catch(() => {}); }, [owner]);
   const admin = useSession(s => s.user?.role === "admin");
   useEffect(() => {
     if (accountsEnabled && owner) { const stopSync = startPlaybackSync(usePlayer); const stopJams = startJams(); return () => { stopJams(); stopSync(); }; }
@@ -127,7 +134,7 @@ function OnlineApp() {
             <Navigate to={legacy} replace />
           ) : (
             <Routes>
-              <Route path={paths.offline} element={<OfflineLibrary />} />
+              {OfflineLibrary && <Route path={paths.offline} element={<OfflineLibrary />} />}
               <Route path={paths.home} element={<Home />} />
               <Route path={paths.search} element={<Search />} />
               <Route path={paths.searchList} element={<BatchSearch />} />

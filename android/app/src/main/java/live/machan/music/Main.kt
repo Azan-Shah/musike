@@ -42,6 +42,12 @@ class Main: Activity() {
             else if(j.optString("op") in setOf("stop","queue","load","toggle","seek","settings")) Playback.live?.command(j)
         }
     }
+    private val deviceLabel by lazy {
+        fun clean(value: String?) = value.orEmpty().replace(Regex("[^\\p{L}\\p{N} ._-]"), "").trim().take(40)
+        clean(runCatching {
+            android.provider.Settings.Global.getString(contentResolver, android.provider.Settings.Global.DEVICE_NAME)
+        }.getOrNull()).ifEmpty { clean(Build.MODEL) }.ifEmpty { "Android" }
+    }
     private lateinit var page:WebView
     private lateinit var surface:TextureView
     private lateinit var root:FrameLayout
@@ -131,6 +137,7 @@ class Main: Activity() {
                 .putExtra(Intent.EXTRA_TITLE,"Musike-log.txt"),exportCode)
             "rect" -> { rect=j; layoutVideo() }
             "pip" -> if(surface.isShown) enterPictureInPictureMode(PictureInPictureParams.Builder().build())
+            "device" -> emit(JSONObject().put("device", deviceLabel))
             "space" -> emit(JSONObject().put("free",filesDir.usableSpace))
             "chunk","delete","clear" -> writeAudio(j)
             "attach" -> { Playback.live?.attach(this); emit(JSONObject().put("free",filesDir.usableSpace)) }

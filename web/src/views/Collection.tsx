@@ -1,8 +1,9 @@
 import { useSession } from "../stores/session";
 import { useOffline } from "../stores/offline";
-import { OfflinePlaylistButton } from "../components/OfflineStorage";
+import { offlineCapable } from "../lib/offlineRuntime";
+
 import { DotsThreeIcon, MagnifyingGlassIcon, PauseIcon, PencilSimpleIcon, PlayIcon, ShuffleIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { Cover, type CoverKind } from "../components/Cover";
 import { NamePlaylistDialog } from "../components/Dialogs";
@@ -25,10 +26,12 @@ interface Props {
 const EMPTY_TRACKS: Track[] = [];
 
 /** Playlist, Favorites and History share one layout. */
+const OfflinePlaylistButton = !import.meta.env?.WEB_ONLY && offlineCapable ? lazy(async () => ({ default: (await import("../components/OfflineStorage")).OfflinePlaylistButton })) : null;
+
 export default function Collection({ kind, downloaded = false }: Props) {
   const { id } = useParams();
   const offline = useSession(s => !!s.offline);
-  const [params] = useSearchParams(); const downloads = downloaded || offline || params.get("downloads") === "1";
+  const [params] = useSearchParams(); const downloads = offlineCapable && (downloaded || offline || params.get("downloads") === "1");
   const entries = useOffline(s => downloads ? s.summary?.entries : undefined);
   const available = useMemo(() => new Set(entries?.map(e => e.id)), [entries]);
   const navigate = useNavigate();
@@ -159,8 +162,8 @@ export default function Collection({ kind, downloaded = false }: Props) {
         )}
       </div>
 
-      {kind === "favorites" && !offline && !downloaded && <section className="px-4 pb-4 md:px-6"><OfflinePlaylistButton playlist={favoritesPin} /></section>}
-      {playlist && !offline && <section className="px-4 pb-4 md:px-6"><OfflinePlaylistButton playlist={playlist} /></section>}
+      {OfflinePlaylistButton && kind === "favorites" && !offline && !downloaded && <section className="px-4 pb-4 md:px-6"><Suspense fallback={null}><OfflinePlaylistButton playlist={favoritesPin} /></Suspense></section>}
+      {OfflinePlaylistButton && playlist && !offline && <section className="px-4 pb-4 md:px-6"><Suspense fallback={null}><OfflinePlaylistButton playlist={playlist} /></Suspense></section>}
       <div className="px-2 md:px-3">
         {tracks.length > 0 ? (
           downloaded || kind === "history" ? (

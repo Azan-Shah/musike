@@ -6,7 +6,8 @@ import { useLibrary } from "../stores/library";
 import { accountRequest, useSession } from "../stores/session";
 import { DiscordSection } from "./DiscordSection";
 import { YouTubeHistorySection } from "./YouTubeHistorySection";
-import { logoutOfflineData } from "../lib/offlineDownloads";
+import { legacyChannel } from "../lib/retireBrowserStorage";
+import { downloads as offlineJobs } from "../lib/offlineRuntime";
 import { releasePlayback } from "../lib/playbackSync";
 import { PlaybackDevices } from "./PlaybackDevices";
 const AdminPanel = lazy(() => import("./AdminPanel"));
@@ -18,7 +19,17 @@ export function AccountPanel() {
     <h3 className="text-sm font-semibold">{t.features.account}</h3>
     {error && <p role="alert" className="text-sm text-danger">{error}</p>}
     <p className="text-sm text-fg-2">{session.user.name || session.user.phone}</p>
-    <button type="button" className="button-secondary" onClick={() => void releasePlayback().then(() => accountRequest("/api/auth/logout", {})).then(() => logoutOfflineData()).then(() => location.reload()).catch((e) => setError(e.message))}>{t.features.logout}</button>
+    <button type="button" className="button-secondary" onClick={() => void releasePlayback().then(() => accountRequest("/api/auth/logout", {})).then(() => {
+      if (offlineJobs) return offlineJobs.logoutOfflineData();
+      const owner = sessionStorage.getItem("musike:user");
+      sessionStorage.removeItem("musike:user");
+      if (owner) localStorage.removeItem(`musike:player:${owner}`);
+      if (owner && typeof BroadcastChannel !== "undefined") {
+        const channel = new BroadcastChannel(legacyChannel);
+        channel.postMessage(`logout:${owner}`);
+        channel.close();
+      }
+    }).then(() => location.reload()).catch((e) => setError(e.message))}>{t.features.logout}</button>
     {session.user.role === "admin" && <><button type="button" className="button-secondary" onClick={() => setAdmin((value) => !value)}>{t.features.admin}</button>
       {admin && <Suspense fallback={null}><AdminPanel /></Suspense>}</>}
     {session.google && <GooglePanel />}

@@ -16,8 +16,7 @@
     "noEmit": true,
     "isolatedModules": true,
     "types": [
-      "vite/client",
-      "vite-plugin-pwa/client"
+      "vite/client"
     ]
   },
   "include": [
