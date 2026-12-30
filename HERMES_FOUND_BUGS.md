@@ -1509,3 +1509,9 @@ The Chromium fixture used simulated API and bridge responses. Earlier physical-d
 **Notification switch — addressed in source.** The app manifest lacked POST_NOTIFICATIONS. Android 13+ now gets a one-time permission request on eligible foreground playback. Denial leaves playback available. The blocked switch alone does not establish a sideloading restriction or a MediaSession failure. Check both separately on the signed update.
 
 BUG-036/037 retain their earlier source resolutions. Existing provider, tunnel and physical playback checks remain pending.
+
+## 30 December 2026 — A07 playback controls after build 3
+
+The owner confirmed the layout and notification switch worked. During playback the A07 notification panel showed “No notifications”. This capture does not show Quick settings or the lock screen.
+
+**Direct-start session registration — RESOLVED IN SOURCE, device verification pending.** Main starts Playback directly and can drain queued commands without a controller binding. Returning the session in onGetSession alone did not guarantee Media3 notification tracking on this path. Playback.onCreate now calls addSession(session) before exposing the service or draining commands. Media3 owns notification updates and removes the session on release. Check the Quick panel and lock screen separately while the phone is the active output.

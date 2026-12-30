@@ -177,3 +177,7 @@ The owner authorized Android source alongside the web app. The bundled UI delega
 - BUG-038. Apply system bar, cutout and keyboard clearance once across Android versions. Record changed inset values in the existing bounded journal.
 - Declare notification permission and ask once during eligible Android 13+ playback. No change to Media3 controls, browser assets, APIs or storage schema.
 - Retain the dated BUG-001 through BUG-037 dispositions. Live checks, including BUG-007/022, remain separate.
+
+## 30 December 2026 — Android build 4
+
+- Register the existing playback session with MediaSessionService before direct playback starts. Preserve build 3 screen spacing and permission handling. A07 notification panel report recorded in HERMES_FOUND_BUGS.md.

@@ -307,3 +307,7 @@ The owner authorized Android source alongside the web app. The bundled UI delega
 ## 30 December 2026 — BUG-038 Android update
 
 Use the build 3 instructions in HERMES_PCM0267.md for this APK-only change. Use a higher unused number if 3 is taken. Preserve the signing identity and install over the previous version to keep downloads. No website publication, server change or migration is required. The original upload had a stale HERMES_FOUND_BUGS.md inventory entry. The new inventory covers the supplied report and appended resolution.
+
+## 30 December 2026 — Android build 4
+
+Use HERMES_PCM0267.md to build the APK with version code 4 or a higher unused code. Keep the original signing identity. Update in place. No server, database or website rollout is required.

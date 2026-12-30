@@ -113,6 +113,8 @@ class Playback: MediaSessionService(), Player.Listener {
         player.addListener(this)
         session=MediaSession.Builder(this,player).setCallback(controls).setSessionActivity(PendingIntent.getActivity(this,0,
             Intent(this,Main::class.java),PendingIntent.FLAG_IMMUTABLE)).build()
+        // Direct service starts can play before a controller binds via onGetSession.
+        addSession(session)
         live=this
         connectivity.registerDefaultNetworkCallback(monitor)
         Main.visible.get()?.connected(this)
