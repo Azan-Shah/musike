@@ -35,7 +35,7 @@ below includes reproduction steps and captured evidence.
 | BUG-024 | Compact mobile playlist import presentation | RESOLVED IN SOURCE — existing bottom-sheet scrolling retained; visual acceptance pending | 2026-11-20 |
 | BUG-035 | YouTube history start_failed leaves the cached client poisoned until restart | HERMES FIX — self-heal on start_failed; prod deploy + live sync acceptance pending | 2026-11-24 |
 | BUG-036 | APK (Android app) registers in the online devices list as "Chrome Android" instead of the phone's device name | OPEN — APK only; reported 2026-12-30 by Hermes | 2026-12-30 |
-| BUG-037 | Web has become a PWA app duplicate of the APK — slim the website: kill the PWA, remove downloads/offline from web | OPEN — change request (Hermes handoff, web scope); owner answers recorded + re-evaluation added 2026-12-30 (see dated amendment) | 2026-12-30 |
+| BUG-037 | Web has become a PWA app duplicate of the APK — slim the website: kill the PWA, remove downloads/offline from web | READY FOR CODEX — all owner decisions locked 2026-12-30 (R1–R6 approved incl. code-splitting); implement with BUG-036 in one take | 2026-12-30 |
 ---
 
 > Current dispositions are in the index and the dated follow-up below. Original reports retain their historical wording/status as evidence. “Resolved in source” does not certify a live provider, tunnel or physical-device acceptance test.
@@ -1426,3 +1426,27 @@ BUG-036 APK device name · APK download optimisation (single copy / native downl
 - Web idle: no `/api/health` polling in the network panel; no `navigator.storage.persist()` call; no
   manifest link and no PWA icon requests; `pnpm install --frozen-lockfile` stays consistent.
 - `web/index.html`'s inline `<script>` is byte-identical before/after (APK CSP hash unchanged) — diff check.
+
+## BUG-037 — dated amendment 2 (2026-12-30): owner approves R1–R6, final scope locked
+
+**Owner (2026-12-30):** R1 yes · R2 yes · R3 yes · R4 yes · R5 yes · **R6 yes (do the code-splitting too — the APK
+is what carries the offline stack now)**. **BUG-036 (APK device name) is being fixed in the same ChatGPT/Codex
+take as this change.** Status: READY FOR CODEX — no open questions left.
+
+Final scope = the body of BUG-037 + the four answers in amendment 1 + R1–R6 in amendment 1, with these
+clarifications:
+
+- **R6 is IN (not deferred).** Build the browser bundle without the offline stack: load
+  `web/src/lib/offlineStore.ts`, `web/src/lib/offlineDownloads.ts`, `web/src/lib/connectivity.ts` (offline
+  parts) and the offline UI (`OfflineStorage`, `OfflineLibrary`) only when `android` is true (dynamic
+  `import()` behind the bridge flag / `React.lazy` for the UI). Acceptance: the web production build contains
+  no offline chunk (grep the built `web/dist` assets for `musike-offline` == 0 hits), and the APK build still
+  ships and runs the offline stack exactly as build 1.
+- **One take with BUG-036.** The same Codex package carries: web slimming (BUG-037) + the APK device-name fix
+  (BUG-036, per its report: native bridge supplies the phone's device name/model; `deviceName()` prefers it
+  when `android`; identity fields unchanged). After it lands: one web release, then one APK rebuild —
+  build N=2, same signing key (see `HERMES_PCM0267.md`, Seafile `musike/apk/v<versionName>/`).
+- **CSP hash (R4) still binds:** the inline `<script>` in `web/index.html` must stay byte-identical on this
+  take (the APK CSP hash lives in `Main.kt`). If it changes, update the hash in `Main.kt` in the same change.
+- Everything else (Q1 line, no hint, single release, Media Session + TV mode + web output device kept, server
+  untouched) stands as recorded above.
