@@ -303,3 +303,7 @@ Follow HERMES-DEPLOYMENT.md for this package. Deploy the paired web and server s
 
 ## 30 December 2026 • Private Android build
 The owner authorized Android source alongside the web app. The bundled UI delegates playback to a Media3 service via an origin-restricted bridge. Existing server and production deployment files are unchanged. See HERMES_PCM0267.md for isolated assembly, private signing, owner-only acceptance checks, deferred Cast and device limitations. Earlier native retirement notes describe the pre-Android baseline.
+
+## 30 December 2026 — BUG-038 Android update
+
+Use the build 3 instructions in HERMES_PCM0267.md for this APK-only change. Use a higher unused number if 3 is taken. Preserve the signing identity and install over the previous version to keep downloads. No website publication, server change or migration is required. The original upload had a stale HERMES_FOUND_BUGS.md inventory entry. The new inventory covers the supplied report and appended resolution.

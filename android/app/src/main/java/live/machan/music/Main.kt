@@ -1,6 +1,8 @@
 package live.machan.music
 
+import android.Manifest
 import android.app.*
+import android.content.pm.PackageManager
 import android.content.*
 import android.content.res.Configuration
 import android.net.Uri
@@ -55,6 +57,8 @@ class Main: Activity() {
     private var front = false
     private val pending = ArrayDeque<JSONObject>()
     private val exportCode = 114
+    private val notificationCode = 115
+    private var lastInsets:android.graphics.Insets? = null
 
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
@@ -71,12 +75,23 @@ class Main: Activity() {
         surface=TextureView(this).apply { visibility=View.INVISIBLE }
         root.addView(page)
         root.addView(surface)
-        setContentView(root)
+        // API 31+ throughout. Give the WebView and video the same safe viewport.
+        window.setDecorFitsSystemWindows(false)
         root.setOnApplyWindowInsetsListener { v,i ->
-            val b=i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-            v.setPadding(b.left,b.top,b.right,b.bottom)
-            i
+            val bars = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            val safe = if (isInPictureInPictureMode) i.getInsets(bars)
+                else i.getInsetsIgnoringVisibility(bars)
+            val ime = i.getInsets(WindowInsets.Type.ime())
+            val b = android.graphics.Insets.max(safe, ime)
+            if (lastInsets != b) {
+                lastInsets = b
+                v.setPadding(b.left,b.top,b.right,b.bottom)
+                Journal.add("insets=${b.top},${b.bottom},${b.left},${b.right}")
+            }
+            WindowInsets.CONSUMED
         }
+        setContentView(root)
+        root.requestApplyInsets()
         if(restored!=null){
             page.onResume()
             page.evaluateJavascript("window.dispatchEvent(new Event('musike-attach'))",null)
@@ -95,6 +110,23 @@ class Main: Activity() {
         install(page)
         page.loadUrl("$HOST/")
     }
+    override fun onConfigurationChanged(newConfig:Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::root.isInitialized) root.requestApplyInsets()
+    }
+
+    private fun requestNotificationsOnce() {
+        if (Build.VERSION.SDK_INT < 33 || !front || !hasWindowFocus() || isInPictureInPictureMode) return
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        val prefs = getPreferences(MODE_PRIVATE)
+        if (prefs.getBoolean("notificationsAsked", false)) return
+        prefs.edit().putBoolean("notificationsAsked", true).apply()
+        if (checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED &&
+            !shouldShowRequestPermissionRationale(permission)) {
+            requestPermissions(arrayOf(permission), notificationCode)
+        }
+    }
+
     private class LocalClient(val app:Context):WebViewClient(){
             override fun shouldOverrideUrlLoading(v:WebView,r:WebResourceRequest):Boolean {
                 if(!r.isForMainFrame) return true
@@ -143,11 +175,14 @@ class Main: Activity() {
             "attach" -> { Playback.live?.attach(this); emit(JSONObject().put("free",filesDir.usableSpace)) }
             else -> {
                 val service=Playback.live
+                val starting = (j.optString("op") == "load" && j.optBoolean("play")) ||
+                    (j.optString("op") == "toggle" && service?.player?.playWhenReady == false)
                 if(service!=null) service.command(j)
                 else if(j.optString("op")=="load" || pending.isNotEmpty()){
                     pending.add(j)
                     if(pending.size==1) startService(Intent(this,Playback::class.java))
                 }
+                if (starting) requestNotificationsOnce()
             }
         }
     }
@@ -204,6 +239,7 @@ class Main: Activity() {
     }
     override fun onPictureInPictureModeChanged(pip:Boolean,c:Configuration){
         super.onPictureInPictureModeChanged(pip,c)
+        if (::root.isInitialized) root.requestApplyInsets()
         layoutVideo()
     }
     override fun onStart(){super.onStart();front=true;layoutVideo()}

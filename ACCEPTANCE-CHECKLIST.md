@@ -276,3 +276,9 @@ Checked boxes below refer to automated fixtures/build checks performed for this 
 
 ## 30 December 2026 • Private Android build
 The owner authorized Android source alongside the web app. The bundled UI delegates playback to a Media3 service via an origin-restricted bridge. Existing server and production deployment files are unchanged. See HERMES_PCM0267.md for isolated assembly, private signing, owner-only acceptance checks, deferred Cast and device limitations. Earlier native retirement notes describe the pre-Android baseline.
+
+## 30 December 2026 — Android build 3
+
+- [x] 219 repository tests, both type checks, website and Android UI builds, server bundle, four platform tests and two simulated Android bridge tests passed. The existing response listener warning appeared. Standalone Kotlin 2.1.10 compilation of Main and Playback against public API 35 passed with a deprecated setDecorFitsSystemWindows warning. No APK assembly, signing or device run here.
+- [ ] Install the signed update over the prior APK on A16 and A07. Check logo, gear, bottom tabs and taps in both orientations with three buttons and gestures. Check keyboard open/close, video alignment, PiP return and reopening during playback. Export the journal from Offline Storage. With bars visible in portrait, verify positive top and bottom insets and no double spacing. Compare side values after rotation.
+- [ ] On Android 13+ test Allow and Deny on separate installs or devices. Start playback with the app focused. Confirm no repeated prompt after restart, continued playback after denial and ability to change the app switch in Settings where permitted. Check media controls separately with screen locked through three tracks. On Android 12 verify no permission prompt.

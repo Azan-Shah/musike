@@ -171,3 +171,9 @@ See `TEST-RESULTS.md` and `ACCEPTANCE-CHECKLIST.md`. The source overlay includes
 
 ## 30 December 2026 • Private Android build
 The owner authorized Android source alongside the web app. The bundled UI delegates playback to a Media3 service via an origin-restricted bridge. Existing server and production deployment files are unchanged. See HERMES_PCM0267.md for isolated assembly, private signing, owner-only acceptance checks, deferred Cast and device limitations. Earlier native retirement notes describe the pre-Android baseline.
+
+## 30 December 2026 — Android build 3
+
+- BUG-038. Apply system bar, cutout and keyboard clearance once across Android versions. Record changed inset values in the existing bounded journal.
+- Declare notification permission and ask once during eligible Android 13+ playback. No change to Media3 controls, browser assets, APIs or storage schema.
+- Retain the dated BUG-001 through BUG-037 dispositions. Live checks, including BUG-007/022, remain separate.

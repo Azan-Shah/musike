@@ -1501,3 +1501,11 @@ The Chromium fixture used simulated API and bridge responses. Earlier physical-d
 - **B — mini-player covers the carousel captions.** The floating mini-player is drawn over the "Recently played" card captions when the page is scrolled to that point (both devices). Looks like the intended floating-player overlay (content scrolls under it); only worth tightening scroll padding-bottom if it bothers. Not a defect to fix with this bug.
 - **C — shortcut labels truncate.** The 2-column shortcut cards ellipsise the label ("Recently play…", "All Nightcord …", "LiveStream C…", "Sky Street Ch…") on both devices — single-line `truncate` on a ~half-width card. Cosmetic design choice, same on both, not an adaptation bug.
 - **D — the white "Samsung a07" pill in the 6th grid slot is the owner's own annotation** written on the screenshot to identify the device; it is not app UI. Its absence on the A16 image is not a bug.
+
+## 30 December 2026 — BUG-038 and Samsung notification settings
+
+**BUG-038 — RESOLVED IN SOURCE.** This supersedes the OPEN index entry. The unlabelled capture is the A16. The annotated capture is the A07. The cropped images cannot establish which insets Android delivered. Main now installs the root listener before attachment, requests insets after attachment and on configuration and PiP changes, and consumes the padding once for both WebView and video. The keyboard and bars use the larger inset per edge. Exported journal entries use physical pixels in top, bottom, left, right order. On-device acceptance remains pending.
+
+**Notification switch — addressed in source.** The app manifest lacked POST_NOTIFICATIONS. Android 13+ now gets a one-time permission request on eligible foreground playback. Denial leaves playback available. The blocked switch alone does not establish a sideloading restriction or a MediaSession failure. Check both separately on the signed update.
+
+BUG-036/037 retain their earlier source resolutions. Existing provider, tunnel and physical playback checks remain pending.

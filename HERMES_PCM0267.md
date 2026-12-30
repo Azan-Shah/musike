@@ -18,12 +18,12 @@ uname -m
 free -h
 df -h "$HOME"
 docker version
-sha256sum -c Musike_Build2_Source.zip.sha256
-unzip -tq Musike_Build2_Source.zip
+sha256sum -c Musike_Build3_Source.zip.sha256
+unzip -tq Musike_Build3_Source.zip
 export MUSIKE_BUILD_HOME="$HOME/musike-apk"
 mkdir -p "$MUSIKE_BUILD_HOME"
 work=$(mktemp -d "$MUSIKE_BUILD_HOME/work-XXXXXXXX")
-unzip -q Musike_Build2_Source.zip -d "$work"
+unzip -q Musike_Build3_Source.zip -d "$work"
 cd "$work/musike-main"
 sha256sum -c ANDROID_SOURCE.sha256 > "$work/verified.txt"
 ```
@@ -39,7 +39,7 @@ If only compiled bundles exist, record that source comparison is unavailable. Do
 ## 2. Build without a key
 
 ```bash
-N=2
+N=3
 bash tools/android-builder/build.sh "$N" 2>&1 | tee "$work/build.log"
 ```
 
@@ -68,7 +68,7 @@ The signing container runs with networking disabled, reads the keystore via a re
 
 ## 5. Owner phone check
 
-Install the signed APK on the Samsung A07. Use the owner's account. Stop browser playback first so the app has the active output. Normal history and device-sync updates are expected.
+Install the signed APK on the Samsung A07 and A16. Run the build 3 checks in ACCEPTANCE-CHECKLIST.md on both phones. Use the owner's account. Stop browser playback first so the app has the active output. Normal history and device-sync updates are expected.
 
 1. Start a queue longer than 30 minutes with several short tracks. Lock the screen for 30 minutes on Wi-Fi. Use Bluetooth and lock-screen pause, resume, next and previous. Check automatic transitions past minutes 5, 10 and 15.
 2. Repeat on mobile data with Wi-Fi off. Swipe the app out of Recents during playback. Reopen it and compare track and position. Disconnect earbuds and confirm pause with no automatic restart on reconnection.
