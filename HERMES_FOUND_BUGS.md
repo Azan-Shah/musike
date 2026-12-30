@@ -35,6 +35,7 @@ below includes reproduction steps and captured evidence.
 | BUG-024 | Compact mobile playlist import presentation | RESOLVED IN SOURCE — existing bottom-sheet scrolling retained; visual acceptance pending | 2026-11-20 |
 | BUG-035 | YouTube history start_failed leaves the cached client poisoned until restart | HERMES FIX — self-heal on start_failed; prod deploy + live sync acceptance pending | 2026-11-24 |
 | BUG-036 | APK (Android app) registers in the online devices list as "Chrome Android" instead of the phone's device name | OPEN — APK only; reported 2026-12-30 by Hermes | 2026-12-30 |
+| BUG-037 | Web has become a PWA app duplicate of the APK — slim the website: kill the PWA, remove downloads/offline from web | OPEN — change request (Hermes handoff, web scope); owner answers pending on 4 open questions | 2026-12-30 |
 ---
 
 > Current dispositions are in the index and the dated follow-up below. Original reports retain their historical wording/status as evidence. “Resolved in source” does not certify a live provider, tunnel or physical-device acceptance test.
@@ -1284,3 +1285,100 @@ Suggested route (native bridge, minimal web change):
 - Scope is the APK only; do not change the browser/PWA name calculation.
 - Changing the display label must not change the installation identity (`clientId` / `instanceId` / Web Lock ownership) — only the `name` field.
 - Accept when: fresh APK install on the A07 → devices list shows the device name/model, not "Chrome Android"; the PWA row is unchanged; playback/transfer across both rows still works.
+
+## BUG-037 — Web should be a website, not a PWA app: kill the PWA and remove downloads/offline from the web (APK owns the app capabilities)
+
+**Status:** OPEN — change request handed off by Hermes 2026-12-30. Scope: the **browser/web bundle only**; the APK keeps every capability it has today. Some owner decisions are locked; 4 questions are still open (see §Open questions) — do not implement until those are answered.
+**Type:** Product/architecture change request (web scope), not a defect in the current build.
+**Related:** BUG-036 (APK device name — separate, APK-only).
+**Surface:** `web/` (Vite config, PWA shell, offline/download stack) and the `android`-gated web hooks in `web/src/lib/`, `web/src/components/`, `web/src/views/`.
+
+### Background (owner, 2026-12-30)
+
+The web app was written as an installable PWA because there was no APK. The lockscreen bugs then forced the
+APK to exist (`live.machan.music`, build 1 = 1.5.1-1, own signing key — see `HERMES_PCM0267.md` and the APK
+changelog on Seafile). With the APK in place the PWA duplicates the app: two download stacks, app-shell
+precaching, offline mode and media-session plumbing in a website. Owner's intent: **reduce the web to a
+website** and let the APK own downloads/offline/app behaviour — also to cut web load.
+
+Web and APK ship the same bundle: `web/src/native/bridge.ts` exposes `android = !!window.MusikeAndroid`
+(true in the APK WebView, false in browsers). Everything hidden on web must stay alive behind `android`.
+
+### Decisions locked by the owner (2026-12-30)
+
+1. **Kill the PWA completely** — no manifest, no service worker, no precache/artwork cache, no `registerSW`,
+   no install/app meta. `musike.machan.live` becomes a plain website. No PWA kept for any user (other users
+   have already been instructed).
+2. **No downloads on the web** — the whole download/offline surface disappears from the browser; the APK
+   keeps today's behaviour unchanged (IndexedDB store + native file mirror).
+3. **Purge old browser data** — one-time, web only: the `musike-offline` IndexedDB, service-worker
+   registrations, Cache Storage entries.
+4. **Keep browser Media Session** — lockscreen/media-key/Windows 11 media controls on desktop Chrome stay.
+5. **Keep TV mode** — `web/src/tv/tvMode.ts` + `tv.css` stay.
+6. **Keep the web as a playback/output device** — it still registers in the online devices list, accepts
+   transfers and plays audio.
+7. **Server untouched** — no API, cache or DB change.
+
+### Scope — files and behaviour (for Codex)
+
+#### PWA shell
+- `web/vite.config.ts`: remove the `VitePWA({...})` plugin block (manifest, `workbox.runtimeCaching` artwork
+  cache, `navigateFallbackDenylist`).
+- `web/src/main.tsx`: drop `registerSW` (`virtual:pwa-register`) import/call and the obsolete
+  `caches.delete("artwork")` line; add the one-time web-only purge (see below).
+- `web/index.html`: drop `<link rel="manifest">` and the apple-mobile-web-app meta tags (favicon /
+  apple-touch-icon may stay — owner can say otherwise).
+- `web/package.json`: drop `vite-plugin-pwa` / `workbox-window` if nothing references them after the change.
+
+#### Downloads / offline — hidden on web (`android` false), unchanged in the APK
+- `web/src/components/TrackMenu.tsx` — "Download song" entry.
+- `web/src/components/TrackList.tsx` — row download action.
+- `web/src/components/OfflineStorage.tsx` — Library Downloads panel + `OfflinePlaylistButton` (Favourites
+  pin/download, used by `web/src/views/Collection.tsx`).
+- `web/src/views/Library.tsx` — the `<OfflineStorage />` section and the "open offline" link.
+- `web/src/views/OfflineLibrary.tsx` + the `/offline` route (`web/src/lib/routes.ts`, `web/src/App.tsx`).
+- `web/src/lib/offlineDownloads.ts` — `resumeDownloads()` on boot (`App.tsx`), worker, queue.
+- `web/src/lib/connectivity.ts` — offline detection / offline-mode entry; `useSession.offline` and the
+  `OfflineExperience` branch in `App.tsx`; offline guards in `web/src/stores/session.ts`.
+- Offline settings (enabled / budget / free-space reserve / eligible / pending songs): no web UI, no writes.
+- `web/src/i18n/en.ts` / `pt.ts`: keep APK strings; add the hint string if the hint is approved.
+
+Rules: on web — no download control anywhere, no `/offline` route, no offline mode; losing the network shows
+the normal error state. In the APK — byte-for-byte the same behaviour as build 1.
+
+#### Purge (web only, one-time, idempotent)
+On web boot: `indexedDB.deleteDatabase("musike-offline")` (the v2 schema in `web/src/lib/offlineStore.ts`),
+unregister all service-worker registrations, clear Cache Storage (`caches.keys()` → delete). Guard with a
+localStorage flag (e.g. `musike:web-purge-1`) so it runs once per browser and **never in the APK** (no flag
+written, no DB deleted there). Installed home-screen shortcuts degrade gracefully (they open in the browser
+once the SW is gone).
+
+#### Keep as-is (explicitly out of scope)
+Browser Media Session (`player.ts` `!android` branch, `web/src/lib/mediaSession.ts`), TV mode, web device
+registration/transfers in `web/src/lib/playbackSync.ts`, every server file.
+
+### Open questions — owner answers pending (do not implement until closed)
+
+- **Q1 — the "website" line.** Confirm web keeps streaming playback, library, search, playlists, social/jam,
+  device list, settings and imports, and loses only installability (PWA), downloads/offline and offline mode
+  (Media Session and TV mode already confirmed kept).
+- **Q2 — hint where downloads used to be.** Hermes recommends one quiet line in Library, shown only on
+  Android UA: "Offline downloads are in the Musike app" — no banner, no popup, no auto-redirect, nothing on
+  desktop. Accept, or leave the web blank?
+- **Q3 — sequencing.** Single pass in one web release (Hermes recommendation — the PWA shell and the offline
+  stack are the same gate) or staged in two passes?
+- **Q4 — done/acceptance.** Confirm the acceptance list below is what the owner will check; add/remove items.
+
+### Acceptance (Hermes draft)
+- Web: no manifest link in the page; no service worker registered; Cache Storage empty after first load; no
+  `musike-offline` IndexedDB after the purge; no download controls (track menu, rows, Favourites, Library
+  panel); `/offline` not reachable; losing the network does not enter an offline mode.
+- Browser Media Session still controls playback from desktop Chrome / Windows 11 media widget; TV mode unchanged.
+- The web still appears in the online devices list, can be chosen as output, and transfer to/from the APK works.
+- APK (next build, same key): downloads, offline playback, devices list and playback unchanged; the purge
+  flag never appears in the APK's storage.
+- Test suite green; regression coverage added where the repo convention expects it (offline tests should
+  assert web gating).
+
+### Not in scope (separate tickets)
+BUG-036 APK device name · APK download optimisation (single copy / native download) · server-side cache tuning.
