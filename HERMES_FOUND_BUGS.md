@@ -35,7 +35,7 @@ below includes reproduction steps and captured evidence.
 | BUG-024 | Compact mobile playlist import presentation | RESOLVED IN SOURCE — existing bottom-sheet scrolling retained; visual acceptance pending | 2026-11-20 |
 | BUG-035 | YouTube history start_failed leaves the cached client poisoned until restart | HERMES FIX — self-heal on start_failed; prod deploy + live sync acceptance pending | 2026-11-24 |
 | BUG-036 | APK (Android app) registers in the online devices list as "Chrome Android" instead of the phone's device name | OPEN — APK only; reported 2026-12-30 by Hermes | 2026-12-30 |
-| BUG-037 | Web has become a PWA app duplicate of the APK — slim the website: kill the PWA, remove downloads/offline from web | OPEN — change request (Hermes handoff, web scope); owner answers pending on 4 open questions | 2026-12-30 |
+| BUG-037 | Web has become a PWA app duplicate of the APK — slim the website: kill the PWA, remove downloads/offline from web | OPEN — change request (Hermes handoff, web scope); owner answers recorded + re-evaluation added 2026-12-30 (see dated amendment) | 2026-12-30 |
 ---
 
 > Current dispositions are in the index and the dated follow-up below. Original reports retain their historical wording/status as evidence. “Resolved in source” does not certify a live provider, tunnel or physical-device acceptance test.
@@ -1382,3 +1382,47 @@ registration/transfers in `web/src/lib/playbackSync.ts`, every server file.
 
 ### Not in scope (separate tickets)
 BUG-036 APK device name · APK download optimisation (single copy / native download) · server-side cache tuning.
+
+## BUG-037 — dated amendment (2026-12-30): owner answers to the four open questions + re-evaluation
+
+**The four Open questions in the BUG-037 body above are now resolved.** Owner answers, 2026-12-30:
+
+- **Q1 — the "website" line: confirmed.** Web keeps streaming playback, library, search, playlists,
+  social/jam, the device list, settings and imports; it loses installability (PWA), downloads/offline and
+  offline mode. Browser Media Session and TV mode stay (earlier decisions).
+- **Q2 — hint: none.** Leave the web blank where downloads used to be — no line, no banner, no popup.
+- **Q3 — sequencing: ONE pass**, a single web release.
+- **Q4 — acceptance: re-evaluate the plan for anything else to trim or optimise now the APK exists** —
+  findings below.
+
+### Re-evaluation — additional scope (Hermes), recommended to include in the same pass
+
+- **R1 — stop the connection watcher on web (real load cut).** `web/src/lib/connectivity.ts`
+  `watchConnection()` polls `/api/health` every 10 s from every open browser tab, purely to decide when to
+  flip into offline mode. With offline mode gone on web that poll is dead traffic — gate `watchConnection`
+  to `android` (the APK keeps its offline entry); on web, network loss just shows the normal error state.
+- **R2 — no persistent-storage request on web.** `navigator.storage.persist()`, `musike:reserve` and the
+  offline budget writes become APK-only (they fall out of the offline-settings gate).
+- **R3 — strip the PWA leftovers from the web build.** `web/index.html`: remove the
+  `apple-mobile-web-app-*` meta tags and the `apple-touch-icon` link (and `web/public/apple-touch-icon.png`);
+  remove the manifest-only icons `web/public/icon-192.png`, `icon-512.png`, `icon-maskable-512.png` (keep
+  `favicon.svg`; keep the `theme-color` meta). `web/tsconfig.json`: drop the `vite-plugin-pwa/client` type.
+  `web/package.json`: drop `vite-plugin-pwa` and `workbox-window`; regenerate `pnpm-lock.yaml` in the same
+  commit.
+- **R4 — CSP caution (must).** The APK WebView CSP in `android/app/src/main/java/live/machan/music/Main.kt`
+  pins the sha256 of the inline `<script>` in `web/index.html` (`sha256-yBBUrfmFeKKl2dG/4MEg3tSNZ7wkrjfAbUxTuEJglsA=`).
+  Do NOT change the inline script's bytes (whitespace included) in this change — edit only outside `<script>`.
+  If the script must change, update the CSP hash in `Main.kt` in the same change and rebuild the APK.
+- **R5 — docs/tests in the same change.** README.md, ARCHITECTURE.md, DEPLOYMENT-NOTES.md and
+  ACCEPTANCE-CHECKLIST.md currently describe PWA install / offline / web downloads — update them to state
+  the split (web = streaming website; APK = app with downloads/offline). Keep the shared offline modules and
+  the offline/DOM tests passing (gated code stays in place). Add a CHANGELOG.md entry describing the change.
+- **R6 — optional, NOT recommended for this pass.** Code-splitting the offline modules so the browser bundle
+  drops them entirely (dynamic import behind `android`) — a real refactor for little gain (the APK loads its
+  bundle from local assets); defer.
+
+### Acceptance additions (from the re-evaluation)
+
+- Web idle: no `/api/health` polling in the network panel; no `navigator.storage.persist()` call; no
+  manifest link and no PWA icon requests; `pnpm install --frozen-lockfile` stays consistent.
+- `web/index.html`'s inline `<script>` is byte-identical before/after (APK CSP hash unchanged) — diff check.
